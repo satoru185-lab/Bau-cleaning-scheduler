@@ -3298,7 +3298,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
       area.appendChild(card);
     }
   } else {
-    // No cleans today — show just the next upcoming one as a preview (no button)
+    // No cleans today — show ALL upcoming cleans on the soonest date (may be multiple units)
     const linenWarning = (unit, guests) => {
       if (!guests || guests < 3) return '';
       let msg = '';
@@ -3307,15 +3307,19 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
       if (!msg) return '';
       return `<div style="margin-top:0.5rem;padding:0.4rem 0.6rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;font-size:0.8rem;font-weight:600;color:#7a5700;">${msg}</div>`;
     };
-    const { day, unit, nights, guests, combinedE } = upcomingSlots[0];
-    const dateLabel = formatDay(day);
-    const nightLabel = (nights && _acc === 'full') ? ` · ${nights} night${nights===1?'':'s'}` : '';
-    const ciKey = `${dayKey(day)}_${unit}_ci`;
-    const doneBy = checkinTimes[ciKey] || DEFAULT_CHECKIN;
-    const unitDisplay = combinedE ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
-    const guestLine = guests ? `<div style="font-size:0.82rem;color:#2a5a8c;margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in · by ${doneBy}</div>` : '';
-    area.innerHTML = `
-      <div class="next-clean-card">
+    // Find all slots on the soonest date
+    const nextDay = upcomingSlots[0].day;
+    const nextDaySlots = upcomingSlots.filter(s => sameDay(s.day, nextDay));
+    const dateLabel = formatDay(nextDay);
+    for (const { day, unit, nights, guests, combinedE } of nextDaySlots) {
+      const nightLabel = (nights && _acc === 'full') ? ` · ${nights} night${nights===1?'':'s'}` : '';
+      const ciKey = `${dayKey(day)}_${unit}_ci`;
+      const doneBy = checkinTimes[ciKey] || DEFAULT_CHECKIN;
+      const unitDisplay = combinedE ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
+      const guestLine = guests ? `<div style="font-size:0.82rem;color:#2a5a8c;margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in · by ${doneBy}</div>` : '';
+      const card = document.createElement('div');
+      card.className = 'next-clean-card';
+      card.innerHTML = `
         <div class="next-clean-label">${t('nextClean')}</div>
         <div class="next-clean-date">${dateLabel}</div>
         <div class="next-clean-unit">${unitDisplay}${nightLabel}${guests ? '' : ' · ' + t('doneBy') + ' ' + doneBy}</div>
@@ -3324,8 +3328,9 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
         <button class="open-checklist" disabled style="opacity:0.4;cursor:not-allowed;" title="Only available on the day of the clean">
           ${t('openChecklist')}
         </button>
-        <div style="font-size:0.72rem;color:var(--muted);margin-top:0.4rem;text-align:center;">Available to start on ${dateLabel}</div>
-      </div>`;
+        <div style="font-size:0.72rem;color:var(--muted);margin-top:0.4rem;text-align:center;">Available to start on ${dateLabel}</div>`;
+      area.appendChild(card);
+    }
   }
 
   // My claims list — upcoming only (not today, those are shown above as cards)
