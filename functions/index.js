@@ -79,7 +79,19 @@ async function fetchAllICals() {
     try {
       const res  = await fetch(url);
       const text = await res.text();
-      icals[unit] = text.trim().length > 20 ? parseICal(text) : [];
+      if (text.trim().length > 20) {
+        icals[unit] = parseICal(text);
+        // Save raw iCal text to Firestore so the Worker can serve it
+        await db.collection('ical_cache').doc(unit).set({
+          raw: text,
+          fetchedAt: new Date().toISOString(),
+          unit,
+        });
+        console.log(`Saved iCal for unit ${unit} to Firestore (${text.length} bytes)`);
+      } else {
+        icals[unit] = [];
+        console.warn(`iCal for unit ${unit} returned empty/short response`);
+      }
     } catch (e) {
       console.warn(`iCal fetch failed for Unit ${unit}:`, e.message);
       icals[unit] = [];
