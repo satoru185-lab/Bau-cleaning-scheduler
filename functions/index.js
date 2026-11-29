@@ -121,9 +121,8 @@ async function notifySatoru(title, body, tags = 'broom', extraHeaders = {}) {
 }
 
 // ── Core logic (shared between scheduled + manual) ─────────
-async function runAutoAssign() {
+async function runAutoAssignCore(icals) {
   console.log('auto-assign: starting', new Date().toISOString());
-  const icals = await fetchAllICals();
   const days  = getDays(60);
 
   // Build checkout days
@@ -210,6 +209,70 @@ async function runAutoAssign() {
   console.log(`auto-assign: done. ${assigned} slot(s) assigned.`);
 }
 
+// ── 9 AM morning reminder — one ntfy per cleaner with SMS tap-to-text ──
+async function runMorningReminder(icals) {
+  const nowET  = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }));
+  const today  = new Date(nowET); today.setHours(0, 0, 0, 0);
+  const todayKey = dayKey(today);
+
+  // Find all claims for today
+  const claimsSnap = await db.collection('claims').get();
+  const todayClaims = []; // { cleaner, unit, checkinTime }
+  claimsSnap.forEach(d => {
+    if (d.data().date === todayKey) todayClaims.push({ cleaner: d.data().cleaner, unit: d.data().unit });
+  });
+
+  if (todayClaims.length === 0) {
+    console.log('morning-reminder: no cleans today, skipping');
+    return;
+  }
+
+  // Get checkin times from Firestore
+  const checkinSnap = await db.collection('checkins').get();
+  const checkinTimes = {};
+  checkinSnap.forEach(d => {
+    if (d.data().time) checkinTimes[d.id] = d.data().time;
+  });
+
+  // Group claims by cleaner
+  const byCleaner = {};
+  for (const { cleaner, unit } of todayClaims) {
+    if (!byCleaner[cleaner]) byCleaner[cleaner] = [];
+    const ciKey = `${todayKey}_${unit}_ci`;
+    const doneBy = checkinTimes[ciKey] || '4:00 PM';
+    byCleaner[cleaner].push({ unit, doneBy });
+  }
+
+  // Look up cleaner phone numbers and send one notification per cleaner
+  const cleanersSnap = await db.collection('cleaners').get();
+  const phones = {};
+  cleanersSnap.forEach(d => { if (d.data().phone) phones[d.id] = d.data().phone; });
+
+  for (const [cleanerName, units] of Object.entries(byCleaner)) {
+    const phone = phones[cleanerName.toLowerCase()] || '';
+    const unitLines = units.map(({ unit, doneBy }) => `Unit ${unit} — done by ${doneBy}`).join(', ');
+    const dateLabel = nowET.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
+
+    // Build the SMS text
+    const smsBody = units.length === 1
+      ? `Hi ${cleanerName}! Reminder: Unit ${units[0].unit} today (${dateLabel}), done by ${units[0].doneBy}. Thanks!`
+      : `Hi ${cleanerName}! Reminder: you have ${units.length} units today (${dateLabel}): ${unitLines}. Thanks!`;
+
+    const smsLink = phone ? `sms:${phone}&body=${encodeURIComponent(smsBody)}` : '';
+    const extraHeaders = smsLink ? { Actions: `view, Text ${cleanerName}, ${smsLink}` } : {};
+
+    await notifySatoru(
+      `9AM reminder — ${cleanerName}`,
+      phone
+        ? `${cleanerName} is cleaning ${unitLines} today. Tap to send reminder text.`
+        : `${cleanerName} is cleaning ${unitLines} today. (No phone on file — can't send text.)`,
+      'alarm_clock',
+      extraHeaders
+    );
+    console.log(`morning-reminder: sent for ${cleanerName} (${unitLines})`);
+  }
+}
+
 // ── Scheduled function — runs every 10 minutes ─────────────
 exports.autoAssign = onSchedule(
   {
@@ -218,6 +281,16 @@ exports.autoAssign = onSchedule(
     region: 'us-east1',
   },
   async () => {
-    await runAutoAssign();
+    const icals = await fetchAllICals();
+    const nowET = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }));
+    const hourET = nowET.getHours();
+    const minET  = nowET.getMinutes();
+
+    // 9 AM window: fire between 9:00 and 9:09 ET
+    if (hourET === 9 && minET < 10) {
+      await runMorningReminder(icals);
+    }
+
+    await runAutoAssignCore(icals);
   }
 );
