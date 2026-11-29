@@ -1222,9 +1222,19 @@ function getNights(events, day) {
 }
 
 function getGuests(events, day) {
-  // Find the booking that checks IN on this day, return guest count
+  // Prefer the booking that checks IN on this day (incoming guests)
   for (const ev of events) {
-    if (sameDay(ev.start, day)) return ev.guests || (ev.code && reservationGuests[ev.code]) || null;
+    if (sameDay(ev.start, day)) {
+      const g = ev.guests || (ev.code && reservationGuests[ev.code]) || null;
+      if (g) return g;
+    }
+  }
+  // Fall back to guest count on the booking that checks OUT today (Airbnb sometimes puts it there)
+  for (const ev of events) {
+    if (sameDay(ev.end, day)) {
+      const g = ev.guests || (ev.code && reservationGuests[ev.code]) || null;
+      if (g) return g;
+    }
   }
   return null;
 }
@@ -1232,7 +1242,7 @@ function getGuests(events, day) {
 // Shared iCal cache — in-memory (per session) + localStorage (5-min TTL across opens)
 let _icalCache = null;
 let _icalErrors = {};
-const ICAL_CACHE_KEY = 'bauICal_v3'; // v3: direct Airbnb URLs, no Worker
+const ICAL_CACHE_KEY = 'bauICal_v4'; // v4: bust cache to pick up fresh Airbnb iCal with guest counts
 const ICAL_CACHE_TTL = 6 * 60 * 60 * 1000; // 6 hours — stale fallback persists much longer
 
 function _loadICalsFromStorage(ignoreExpiry = false) {
@@ -2109,7 +2119,7 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
   const icalWarning = icalLooksBlank
     ? `<div style="margin-top:0.5rem;padding:0.4rem 0.75rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;font-size:0.8rem;color:#7a5700;display:flex;align-items:center;gap:0.6rem;">
         ⚠️ Calendar data may not be loading correctly.
-        <button onclick="(async()=>{_icalCache=null;try{localStorage.removeItem('bauICal_v3');}catch(e){}document.getElementById('admin-schedule').dispatchEvent(new Event('rerender'));})();"
+        <button onclick="(async()=>{_icalCache=null;try{localStorage.removeItem(ICAL_CACHE_KEY);}catch(e){}document.getElementById('admin-schedule').dispatchEvent(new Event('rerender'));})();"
           style="font-size:0.75rem;padding:0.2rem 0.5rem;border:1px solid #c09000;border-radius:3px;background:#fff;color:#7a5700;cursor:pointer;white-space:nowrap;">
           🔄 Refresh calendar
         </button>
