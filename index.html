@@ -1470,8 +1470,9 @@ async function getFullSchedule(futureDays = 60, pastDays = 0) {
       }
       unitRows.push({ unit: u, status: status || 'open', nights, guests: guestsFor(day, u, guests) });
     }
-    // Only show E if it has an actual booking
-    if (eActive) {
+    // Show Unit E row only for checkin or back-to-back (both).
+    // When E is checkout-only, A and B already show as individual cleaning slots — no need for a redundant Unit E row.
+    if (eActive && eStatus !== 'checkout') {
       unitRows.push({ unit: 'E', status: eStatus, nights: eNights, guests: guestsFor(day, 'E', eGuests), combined: true });
     }
     unitRows.sort((a,b) => a.unit.localeCompare(b.unit));
