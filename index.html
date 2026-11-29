@@ -2599,10 +2599,25 @@ function renderUnitDetail(unit) {
     </div>`;
   }).join('');
 
+  const coverPhoto = UNIT_CHECKLISTS[unit].coverPhoto || '';
   detail.innerHTML = `
     <div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:1rem;">
       <button onclick="backToUnits()" style="font-family:\'DM Mono\',monospace;font-size:0.75rem;color:var(--muted);border:none;background:none;cursor:pointer;">← Units</button>
       <div style="font-family:\'Fraunces\',serif;font-size:1.3rem;font-weight:600;">Unit ${unit}</div>
+    </div>
+    <div class="card" style="margin-bottom:1rem;">
+      <div style="font-size:0.65rem;letter-spacing:0.12em;text-transform:uppercase;color:var(--muted);margin-bottom:0.5rem;">Cover photo (shown to cleaners)</div>
+      ${coverPhoto ? `<img src="${coverPhoto}" style="width:100%;height:140px;object-fit:cover;border-radius:6px;margin-bottom:0.5rem;" id="cover-preview-${unit}" />` : `<div id="cover-preview-${unit}" style="width:100%;height:80px;background:var(--border);border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:0.78rem;margin-bottom:0.5rem;">No cover photo yet</div>`}
+      <div style="display:flex;gap:0.5rem;align-items:center;">
+        <input type="url" id="cover-url-${unit}" placeholder="Paste Airbnb photo URL…" value="${coverPhoto.replace(/"/g,'&quot;')}"
+          style="flex:1;font-family:\'DM Mono\',monospace;font-size:0.72rem;border:1px solid var(--border);border-radius:3px;padding:0.35rem 0.5rem;background:var(--bg);"
+          oninput="previewCoverPhoto('${unit}',this.value)" />
+        <button onclick="saveCoverPhoto('${unit}')"
+          style="font-family:\'DM Mono\',monospace;font-size:0.72rem;padding:0.35rem 0.8rem;border:1px solid var(--border);border-radius:3px;background:var(--paper);cursor:pointer;white-space:nowrap;">
+          Save
+        </button>
+      </div>
+      <div style="font-size:0.65rem;color:var(--muted);margin-top:0.4rem;">On Airbnb, right-click the listing cover photo → Copy image address, then paste here.</div>
     </div>
     ${roomsHtml}
     <button onclick="addRoom('${unit}')"
@@ -2614,6 +2629,21 @@ function renderUnitDetail(unit) {
 window.backToUnits = function() {
   document.getElementById('unit-detail-view').style.display = 'none';
   document.getElementById('units-list-view').style.display = 'block';
+};
+
+window.previewCoverPhoto = function(unit, url) {
+  const el = document.getElementById(`cover-preview-${unit}`);
+  if (!el) return;
+  if (url && url.startsWith('http')) {
+    el.outerHTML = `<img src="${url}" id="cover-preview-${unit}" style="width:100%;height:140px;object-fit:cover;border-radius:6px;margin-bottom:0.5rem;" />`;
+  }
+};
+
+window.saveCoverPhoto = async function(unit) {
+  const url = (document.getElementById(`cover-url-${unit}`)?.value || '').trim();
+  UNIT_CHECKLISTS[unit].coverPhoto = url || null;
+  await saveChecklistToFirestore(unit);
+  renderUnitDetail(unit);
 };
 
 window.updateChecklistItem = function(unit, roomIdx, itemIdx, value) {
@@ -2709,11 +2739,11 @@ window.removeRoomPhoto = function(unit, roomIdx, photoIdx) {
 
 async function saveChecklistToFirestore(unit) {
   const { doc, setDoc } = window._fb;
-  // Save checklist structure (names + items only, no photos)
+  // Save checklist structure (names + items only, no photos) + coverPhoto URL
   const data = { rooms: UNIT_CHECKLISTS[unit].rooms.map(r => ({
     name: r.name,
     items: r.items
-  }))};
+  })), coverPhoto: UNIT_CHECKLISTS[unit].coverPhoto || null };
   await setDoc(doc(db, 'checklists', unit), data);
   // Save photos in a separate collection, one doc per room to stay under 1MB
   const rooms = UNIT_CHECKLISTS[unit].rooms;
@@ -2748,6 +2778,7 @@ async function loadChecklistsFromFirestore() {
   checkSnap.forEach(d => {
     const unit = d.id;
     if (UNIT_CHECKLISTS[unit]) {
+      UNIT_CHECKLISTS[unit].coverPhoto = d.data().coverPhoto || null;
       UNIT_CHECKLISTS[unit].rooms = d.data().rooms.map((r, i) => ({
         ...r,
         photos: photoMap[`${unit}_${i}`] || [],
@@ -3285,13 +3316,20 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
       const doneBy = checkinTimes[ciKey] || DEFAULT_CHECKIN;
       const unitDisplay = combinedE ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
       const guestLine = guests ? `<div style="font-size:0.82rem;color:#2a5a8c;margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in · by ${doneBy}</div>` : '';
+      const coverSrc = (UNIT_CHECKLISTS[unit]||{}).coverPhoto || '';
+      const coverHtml = coverSrc ? `<img src="${coverSrc}" style="width:72px;height:72px;object-fit:cover;border-radius:8px;flex-shrink:0;border:2px solid rgba(255,255,255,0.6);" />` : '';
       const card = document.createElement('div');
       card.className = 'next-clean-card';
       card.innerHTML = `
-        <div class="next-clean-label">${todaySlots.length > 1 ? `Today's clean` : t('nextClean')}</div>
-        <div class="next-clean-date">${t('today')}</div>
-        <div class="next-clean-unit">${unitDisplay}${nightLabel}${guests ? '' : ' · ' + t('doneBy') + ' ' + doneBy}</div>
-        ${guestLine}
+        <div style="display:flex;gap:0.75rem;align-items:flex-start;">
+          <div style="flex:1;min-width:0;">
+            <div class="next-clean-label">${todaySlots.length > 1 ? `Today's clean` : t('nextClean')}</div>
+            <div class="next-clean-date">${t('today')}</div>
+            <div class="next-clean-unit">${unitDisplay}${nightLabel}${guests ? '' : ' · ' + t('doneBy') + ' ' + doneBy}</div>
+            ${guestLine}
+          </div>
+          ${coverHtml}
+        </div>
         ${linenWarning(unit, guests)}
         <button class="open-checklist" onclick="openChecklist('${unit}','${dayKey(day)}','${nights||0}','${guests||0}','${combinedE?'E':''}')">
           ${t('openChecklist')}
@@ -3318,13 +3356,20 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
       const doneBy = checkinTimes[ciKey] || DEFAULT_CHECKIN;
       const unitDisplay = combinedE ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
       const guestLine = guests ? `<div style="font-size:0.82rem;color:#2a5a8c;margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in · by ${doneBy}</div>` : '';
+      const coverSrc = (UNIT_CHECKLISTS[unit]||{}).coverPhoto || '';
+      const coverHtml = coverSrc ? `<img src="${coverSrc}" style="width:72px;height:72px;object-fit:cover;border-radius:8px;flex-shrink:0;border:2px solid rgba(255,255,255,0.6);" />` : '';
       const card = document.createElement('div');
       card.className = 'next-clean-card';
       card.innerHTML = `
-        <div class="next-clean-label">${t('nextClean')}</div>
-        <div class="next-clean-date">${dateLabel}</div>
-        <div class="next-clean-unit">${unitDisplay}${nightLabel}${guests ? '' : ' · ' + t('doneBy') + ' ' + doneBy}</div>
-        ${guestLine}
+        <div style="display:flex;gap:0.75rem;align-items:flex-start;">
+          <div style="flex:1;min-width:0;">
+            <div class="next-clean-label">${t('nextClean')}</div>
+            <div class="next-clean-date">${dateLabel}</div>
+            <div class="next-clean-unit">${unitDisplay}${nightLabel}${guests ? '' : ' · ' + t('doneBy') + ' ' + doneBy}</div>
+            ${guestLine}
+          </div>
+          ${coverHtml}
+        </div>
         ${linenWarning(unit, guests)}
         <button class="open-checklist" disabled style="opacity:0.4;cursor:not-allowed;" title="Only available on the day of the clean">
           ${t('openChecklist')}
