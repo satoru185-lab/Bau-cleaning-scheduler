@@ -210,66 +210,79 @@ async function runAutoAssignCore(icals) {
 }
 
 // ── 9 AM morning reminder — one ntfy per cleaner with SMS tap-to-text ──
-async function runMorningReminder(icals) {
-  const nowET  = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }));
-  const today  = new Date(nowET); today.setHours(0, 0, 0, 0);
-  const todayKey = dayKey(today);
+// Same text and title as scripts/morning-reminders.mjs (the GitHub backstop,
+// which only sends from 9:15 AM ET if this hasn't). Whichever runs first
+// sends; the other sees today's alerts in ntfy history and skips.
+const CHECKOUT_TIME = '11 AM';
 
-  // Find all claims for today
-  const claimsSnap = await db.collection('claims').get();
-  const todayClaims = []; // { cleaner, unit, checkinTime }
-  claimsSnap.forEach(d => {
-    if (d.data().date === todayKey) todayClaims.push({ cleaner: d.data().cleaner, unit: d.data().unit });
+function etDateKey(d) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(d); // YYYY-MM-DD
+}
+
+function dayLabelOf(key) {
+  return new Date(`${key}T12:00:00Z`).toLocaleDateString('en-US', {
+    weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC',
   });
+}
 
-  if (todayClaims.length === 0) {
+function unitList(units) {
+  const u = [...units].sort();
+  if (u.length === 1) return `Unit ${u[0]}`;
+  return `Units ${u.slice(0, -1).join(', ')} and ${u[u.length - 1]}`;
+}
+
+async function morningAlertsAlreadySent(todayKey) {
+  const label = dayLabelOf(todayKey);
+  const res = await fetch(`https://ntfy.sh/${NTFY_TOPIC}/json?poll=1&since=24h`);
+  if (!res.ok) throw new Error(`ntfy poll: HTTP ${res.status}`);
+  return (await res.text()).split('\n').filter(Boolean).some(l => {
+    try {
+      const m = JSON.parse(l);
+      if (m.event !== 'message') return false;
+      const t = m.title || '';
+      if (t.startsWith(`${label}: Text `)) return true;
+      return t.startsWith('9AM reminder') && etDateKey(new Date(m.time * 1000)) === todayKey;
+    } catch { return false; }
+  });
+}
+
+async function runMorningReminder() {
+  const todayKey = etDateKey(new Date());
+  const label    = dayLabelOf(todayKey);
+  if (await morningAlertsAlreadySent(todayKey)) {
+    console.log(`morning-reminder: ${label} already sent, skipping`);
+    return;
+  }
+
+  const byCleaner = {};
+  const claimsSnap = await db.collection('claims').get();
+  claimsSnap.forEach(d => {
+    const { cleaner, unit } = d.data();
+    if (d.id.split('_')[0] !== todayKey || !cleaner) return;
+    (byCleaner[cleaner] ||= new Set()).add(unit || d.id.split('_')[1]);
+  });
+  if (Object.keys(byCleaner).length === 0) {
     console.log('morning-reminder: no cleans today, skipping');
     return;
   }
 
-  // Get checkin times from Firestore
-  const checkinSnap = await db.collection('checkins').get();
-  const checkinTimes = {};
-  checkinSnap.forEach(d => {
-    if (d.data().time) checkinTimes[d.id] = d.data().time;
-  });
-
-  // Group claims by cleaner
-  const byCleaner = {};
-  for (const { cleaner, unit } of todayClaims) {
-    if (!byCleaner[cleaner]) byCleaner[cleaner] = [];
-    const ciKey = `${todayKey}_${unit}_ci`;
-    const doneBy = checkinTimes[ciKey] || '4:00 PM';
-    byCleaner[cleaner].push({ unit, doneBy });
-  }
-
-  // Look up cleaner phone numbers and send one notification per cleaner
-  const cleanersSnap = await db.collection('cleaners').get();
   const phones = {};
-  cleanersSnap.forEach(d => { if (d.data().phone) phones[d.id] = d.data().phone; });
+  const cleanersSnap = await db.collection('cleaners').get();
+  cleanersSnap.forEach(d => { phones[d.id] = String(d.data().phone || '').replace(/\D/g, ''); });
 
-  for (const [cleanerName, units] of Object.entries(byCleaner)) {
-    const phone = phones[cleanerName.toLowerCase()] || '';
-    const unitLines = units.map(({ unit, doneBy }) => `Unit ${unit} — done by ${doneBy}`).join(', ');
-    const dateLabel = nowET.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
-
-    // Build the SMS text
-    const smsBody = units.length === 1
-      ? `Hi ${cleanerName}! Reminder: Unit ${units[0].unit} today (${dateLabel}), done by ${units[0].doneBy}. Thanks!`
-      : `Hi ${cleanerName}! Reminder: you have ${units.length} units today (${dateLabel}): ${unitLines}. Thanks!`;
-
-    const smsLink = phone ? `sms:${phone}&body=${encodeURIComponent(smsBody)}` : '';
-    const extraHeaders = smsLink ? { Actions: `view, Text ${cleanerName}, ${smsLink}` } : {};
-
+  for (const name of Object.keys(byCleaner).sort()) {
+    const units = byCleaner[name];
+    const text  = `Good morning ${name}! You're cleaning ${unitList(units)} today. ` +
+                  `Checkout is at ${CHECKOUT_TIME}. What time are you planning to arrive?`;
+    const phone = phones[name.toLowerCase()] || '';
+    const actions = phone ? { Actions: `view, Text ${name}, sms:${phone}&body=${encodeURIComponent(text)}, clear=true` } : {};
     await notifySatoru(
-      `9AM reminder — ${cleanerName}`,
-      phone
-        ? `${cleanerName} is cleaning ${unitLines} today. Tap to send reminder text.`
-        : `${cleanerName} is cleaning ${unitLines} today. (No phone on file — can't send text.)`,
-      'alarm_clock',
-      extraHeaders
+      `${label}: Text ${name} - ${unitList(units)}`,
+      phone ? text : `${text}\n\n(No phone on file for ${name}.)`,
+      'sunrise',
+      actions
     );
-    console.log(`morning-reminder: sent for ${cleanerName} (${unitLines})`);
+    console.log(`morning-reminder: sent for ${name} (${unitList(units)})`);
   }
 }
 
@@ -288,7 +301,7 @@ exports.autoAssign = onSchedule(
 
     // 9 AM window: fire between 9:00 and 9:09 ET
     if (hourET === 9 && minET < 10) {
-      await runMorningReminder(icals);
+      try { await runMorningReminder(); } catch (e) { console.warn('morning-reminder failed:', e.message); }
     }
 
     await runAutoAssignCore(icals);

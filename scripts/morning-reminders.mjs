@@ -34,24 +34,32 @@ function etParts(d = new Date()) {
   return { date: `${p.year}-${p.month}-${p.day}`, hour: parseInt(p.hour, 10) % 24, offset };
 }
 
-// GitHub's timer is unreliable (runs can be hours late or skipped), so the
-// workflow runs many times each morning. A run sends only inside the
-// 9 AM to 1 PM ET window, and only if today's alerts aren't already in
-// Satoru's ntfy history, so he gets them once, as early as possible.
+// Backstop for the Firebase function (functions/index.js), which sends at
+// about 9 AM. GitHub's timer is unreliable, so the workflow runs many times
+// each morning; a run sends only from 9:15 AM to 1 PM ET, and only if today's
+// alerts aren't already in Satoru's ntfy history, so he gets them once.
+const FIRST_MINUTE_ET = 15;
 const LAST_HOUR_ET = 13;
 function inSendWindow() {
-  const { hour } = etParts();
+  const now = new Date();
+  const { hour } = etParts(now);
+  const minute = parseInt(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', minute: '2-digit' }).format(now), 10);
+  if (hour === SEND_HOUR_ET && minute < FIRST_MINUTE_ET) return false;
   return hour >= SEND_HOUR_ET && hour < LAST_HOUR_ET;
 }
 
-async function alreadySent(dayLabel) {
+async function alreadySent(dayLabel, date) {
   const res = await fetch(`https://ntfy.sh/${NTFY_TOPIC}/json?poll=1&since=24h`);
   if (!res.ok) throw new Error(`ntfy poll: HTTP ${res.status}`);
   const lines = (await res.text()).split('\n').filter(Boolean);
   return lines.some(l => {
     try {
       const m = JSON.parse(l);
-      return m.event === 'message' && (m.title || '').startsWith(`${dayLabel}: Text `);
+      if (m.event !== 'message') return false;
+      const t = m.title || '';
+      if (t.startsWith(`${dayLabel}: Text `)) return true;
+      // older Firebase wording, in case that version is what's deployed
+      return t.startsWith('9AM reminder') && etParts(new Date(m.time * 1000)).date === date;
     } catch { return false; }
   });
 }
@@ -113,7 +121,7 @@ async function main() {
   }
   const date = dateArg || etParts().date;
   const dayLabel = dayLabelOf(date);
-  if (!isTest && !sendNow && await alreadySent(dayLabel)) {
+  if (!isTest && !sendNow && await alreadySent(dayLabel, date)) {
     console.log(`Alerts for ${dayLabel} already sent, skipping.`);
     return;
   }
