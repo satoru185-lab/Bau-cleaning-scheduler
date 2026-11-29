@@ -6,7 +6,7 @@
  * his messages app. Nothing is sent to cleaners automatically.
  *
  * Usage:
- *   node morning-reminders.mjs                 → today's reminders (ET), only on the 9 AM ET scheduled run
+ *   node morning-reminders.mjs                 → today's reminders (ET), once, between 9 AM and 1 PM ET
  *   SEND_NOW=true node morning-reminders.mjs   → send now (manual run from the Actions tab)
  *   node morning-reminders.mjs --test          → send now, marked TEST
  *   node morning-reminders.mjs --test --date 2026-11-28
@@ -34,14 +34,32 @@ function etParts(d = new Date()) {
   return { date: `${p.year}-${p.month}-${p.day}`, hour: parseInt(p.hour, 10) % 24, offset };
 }
 
-// GitHub cron is UTC and has two runs (13:05 and 14:05 UTC). Only the one that
-// lands on 9 AM ET today should send, so daylight saving never doubles it up.
-function isTheRightRun() {
-  const sched = process.env.SCHEDULE || '';
-  const m = sched.match(/^\S+\s+(\d+)\s/);
-  if (!m) return false; // not a scheduled run: only --test sends
-  const { offset } = etParts();
-  return parseInt(m[1], 10) === SEND_HOUR_ET - offset;
+// GitHub's timer is unreliable (runs can be hours late or skipped), so the
+// workflow runs many times each morning. A run sends only inside the
+// 9 AM to 1 PM ET window, and only if today's alerts aren't already in
+// Satoru's ntfy history, so he gets them once, as early as possible.
+const LAST_HOUR_ET = 13;
+function inSendWindow() {
+  const { hour } = etParts();
+  return hour >= SEND_HOUR_ET && hour < LAST_HOUR_ET;
+}
+
+async function alreadySent(dayLabel) {
+  const res = await fetch(`https://ntfy.sh/${NTFY_TOPIC}/json?poll=1&since=24h`);
+  if (!res.ok) throw new Error(`ntfy poll: HTTP ${res.status}`);
+  const lines = (await res.text()).split('\n').filter(Boolean);
+  return lines.some(l => {
+    try {
+      const m = JSON.parse(l);
+      return m.event === 'message' && (m.title || '').startsWith(`${dayLabel}: Text `);
+    } catch { return false; }
+  });
+}
+
+function dayLabelOf(date) {
+  return new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', {
+    weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC',
+  });
 }
 
 // ── Firestore reads (public REST, same access the web app has) ──
@@ -89,11 +107,16 @@ async function pushToSatoru(title, body, actions = '') {
 // ── Main ───────────────────────────────────────────────────
 async function main() {
   const sendNow = process.env.SEND_NOW === 'true';
-  if (!isTest && !sendNow && !isTheRightRun()) {
-    console.log('Not the 9 AM ET run today, skipping.');
+  if (!isTest && !sendNow && !inSendWindow()) {
+    console.log('Outside the 9 AM to 1 PM ET window, skipping.');
     return;
   }
   const date = dateArg || etParts().date;
+  const dayLabel = dayLabelOf(date);
+  if (!isTest && !sendNow && await alreadySent(dayLabel)) {
+    console.log(`Alerts for ${dayLabel} already sent, skipping.`);
+    return;
+  }
   const [claims, cleaners] = await Promise.all([listDocs('claims'), listDocs('cleaners')]);
 
   const byCleaner = {};
@@ -110,7 +133,7 @@ async function main() {
     const units = byCleaner[name];
     const text  = buildText(name, units);
     const phone = phoneOf[name.toLowerCase()] || '';
-    const title = `${isTest ? 'TEST - ' : ''}Text ${name} - ${unitList(units)}`;
+    const title = `${isTest ? 'TEST - ' : ''}${dayLabel}: Text ${name} - ${unitList(units)}`;
     const body  = phone ? text : `${text}\n\n(No phone on file for ${name}.)`;
     const actions = phone ? `view, Text ${name}, sms:${phone}&body=${encodeURIComponent(text)}, clear=true` : '';
     await pushToSatoru(title, body, actions);
