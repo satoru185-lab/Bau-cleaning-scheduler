@@ -231,6 +231,23 @@ function unitList(units) {
   return `Units ${u.slice(0, -1).join(', ')} and ${u[u.length - 1]}`;
 }
 
+// "Unit A today, done by 4:00 PM" or "Unit A (done by 4:00 PM) and Unit F
+// (done by 3:00 PM) today". Done-by is the unit's check-in time set in the
+// app's admin schedule, or 4:00 PM, the same default the app shows cleaners.
+const DEFAULT_DONE_BY = '4:00 PM';
+function cleaningPhrase(units, doneByOf) {
+  const u = [...units].sort();
+  const times = u.map(x => doneByOf(x) || DEFAULT_DONE_BY);
+  if (times.every(t => t === times[0])) return `${unitList(u)} today, done by ${times[0]}`;
+  const parts = u.map((x, i) => `Unit ${x} (done by ${times[i]})`);
+  return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]} today`;
+}
+
+function reminderText(name, units, doneByOf) {
+  return `Good morning ${name}! You're cleaning ${cleaningPhrase(units, doneByOf)}. ` +
+         `Checkout is at ${CHECKOUT_TIME}. What time are you planning to arrive?`;
+}
+
 async function morningAlertsAlreadySent(todayKey) {
   const label = dayLabelOf(todayKey);
   const res = await fetch(`https://ntfy.sh/${NTFY_TOPIC}/json?poll=1&since=24h`);
@@ -266,14 +283,18 @@ async function runMorningReminder() {
     return;
   }
 
+  const checkinTime = {};
+  const checkinSnap = await db.collection('checkins').get();
+  checkinSnap.forEach(d => { if (d.data().time) checkinTime[d.id] = d.data().time; });
+  const doneByOf = unit => checkinTime[`${todayKey}_${unit}_ci`];
+
   const phones = {};
   const cleanersSnap = await db.collection('cleaners').get();
   cleanersSnap.forEach(d => { phones[d.id] = String(d.data().phone || '').replace(/\D/g, ''); });
 
   for (const name of Object.keys(byCleaner).sort()) {
     const units = byCleaner[name];
-    const text  = `Good morning ${name}! You're cleaning ${unitList(units)} today. ` +
-                  `Checkout is at ${CHECKOUT_TIME}. What time are you planning to arrive?`;
+    const text  = reminderText(name, units, doneByOf);
     const phone = phones[name.toLowerCase()] || '';
     const actions = phone ? { Actions: `view, Text ${name}, sms:${phone}&body=${encodeURIComponent(text)}, clear=true` } : {};
     await notifySatoru(

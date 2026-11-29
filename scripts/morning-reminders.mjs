@@ -96,8 +96,20 @@ function unitList(units) {
   return `Units ${u.slice(0, -1).join(', ')} and ${u[u.length - 1]}`;
 }
 
-export function buildText(name, units) {
-  return `Good morning ${name}! You're cleaning ${unitList(units)} today. ` +
+// "Unit A today, done by 4:00 PM" or "Unit A (done by 4:00 PM) and Unit F
+// (done by 3:00 PM) today". Done-by is the unit's check-in time set in the
+// app's admin schedule, or 4:00 PM, the same default the app shows cleaners.
+const DEFAULT_DONE_BY = '4:00 PM';
+function cleaningPhrase(units, doneByOf) {
+  const u = [...units].sort();
+  const times = u.map(x => doneByOf(x) || DEFAULT_DONE_BY);
+  if (times.every(t => t === times[0])) return `${unitList(u)} today, done by ${times[0]}`;
+  const parts = u.map((x, i) => `Unit ${x} (done by ${times[i]})`);
+  return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]} today`;
+}
+
+export function reminderText(name, units, doneByOf) {
+  return `Good morning ${name}! You're cleaning ${cleaningPhrase(units, doneByOf)}. ` +
          `Checkout is at ${CHECKOUT_TIME}. What time are you planning to arrive?`;
 }
 
@@ -125,7 +137,12 @@ async function main() {
     console.log(`Alerts for ${dayLabel} already sent, skipping.`);
     return;
   }
-  const [claims, cleaners] = await Promise.all([listDocs('claims'), listDocs('cleaners')]);
+  const [claims, cleaners, checkins] = await Promise.all([
+    listDocs('claims'), listDocs('cleaners'), listDocs('checkins'),
+  ]);
+  const checkinTime = {};
+  for (const c of checkins) if (c.time) checkinTime[c.id] = c.time;
+  const doneByOf = unit => checkinTime[`${date}_${unit}_ci`];
 
   const byCleaner = {};
   for (const c of claims) {
@@ -139,7 +156,7 @@ async function main() {
   console.log(`${date}: ${names.length} cleaner(s) with cleanings`);
   for (const name of names) {
     const units = byCleaner[name];
-    const text  = buildText(name, units);
+    const text  = reminderText(name, units, doneByOf);
     const phone = phoneOf[name.toLowerCase()] || '';
     const title = `${isTest ? 'TEST - ' : ''}${dayLabel}: Text ${name} - ${unitList(units)}`;
     const body  = phone ? text : `${text}\n\n(No phone on file for ${name}.)`;
