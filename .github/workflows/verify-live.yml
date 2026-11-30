@@ -1,0 +1,13 @@
+name: verify live calendar (temporary)
+on:
+  push:
+    branches: [verify-live]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cd .github/e2e && npm init -y >/dev/null && npm i playwright@1.49.1 && npx playwright install --with-deps chromium
+      - run: curl -s https://satoru185-lab.github.io/Bau-cleaning-scheduler/ | grep -c "bauICal_v5"
+      - run: node .github/e2e/reload-test.mjs https://satoru185-lab.github.io/Bau-cleaning-scheduler/ LIVE 10
