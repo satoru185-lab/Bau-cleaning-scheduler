@@ -1298,13 +1298,35 @@ async function fetchAllICals() {
   const bookingUnits = ['A','B','C','F'];
   const emptyUnits = UNITS.filter(u => !(icals[u]||[]).length);
   if (emptyUnits.length > 0) {
+    // 1. Try stale localStorage first (fastest)
     const stale = _loadICalsFromStorage(true); // ignoreExpiry, may be null
     if (stale) {
       for (const u of emptyUnits) {
         if ((stale[u]||[]).length > 0) {
-          console.warn(`iCal unit ${u} returned empty — using stale data`);
+          console.warn(`iCal unit ${u} returned empty — using stale localStorage data`);
           icals[u] = stale[u];
         }
+      }
+    }
+    // 2. For still-empty units, fall back to Firestore ical_cache (written by Firebase function every 10 min)
+    const stillEmpty = UNITS.filter(u => !(icals[u]||[]).length);
+    if (stillEmpty.length > 0) {
+      try {
+        const { collection, getDocs } = window._fb;
+        const snap = await getDocs(collection(db, 'ical_cache'));
+        snap.forEach(docSnap => {
+          const unit = docSnap.id;
+          if (stillEmpty.includes(unit) && docSnap.data().raw) {
+            const parsed = parseICal(docSnap.data().raw);
+            if (parsed.length > 0) {
+              console.warn(`iCal unit ${unit} — using Firestore cache (fetched ${docSnap.data().fetchedAt || 'unknown'})`);
+              icals[unit] = parsed;
+              delete _icalErrors[unit]; // no longer an error
+            }
+          }
+        });
+      } catch(e) {
+        console.warn('Firestore ical_cache fallback failed:', e.message);
       }
     }
   }
