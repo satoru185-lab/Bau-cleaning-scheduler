@@ -11,6 +11,7 @@ await ctx.route(/firestore\.googleapis\.com\/.*\/Write\//, r => r.abort());
 await ctx.route(/ntfy\.sh/, r => r.abort());
 const page = await ctx.newPage();
 const results = [];
+page.on('console', m => { const t = m.text(); if (/iCal/.test(t)) console.log('   console:', t.slice(0, 300)); });
 for (let i = 1; i <= +runs; i++) {
   const t0 = Date.now();
   if (i === 1) await page.goto(baseUrl); else await page.reload();
