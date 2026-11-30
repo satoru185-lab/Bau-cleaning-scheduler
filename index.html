@@ -1198,7 +1198,12 @@ function getDays(n=28, pastDays=0) {
 }
 
 function dayKey(d) {
-  return d.toISOString().slice(0,10); // YYYY-MM-DD
+  // Local calendar day (YYYY-MM-DD). toISOString() used UTC, which shifted days
+  // when the app was used outside New York time or late in the evening.
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
 }
 
 function slotKey(date, unit) {
@@ -1239,103 +1244,181 @@ function getGuests(events, day) {
   return null;
 }
 
-// Shared iCal cache — in-memory (per session) + localStorage (5-min TTL across opens)
+// ── iCal cache ────────────────────────────────────────────
+// Where calendar data comes from, in order:
+//   1. In-memory copy (this page session)
+//   2. localStorage copy saved in the last 15 min (instant reloads)
+//   3. Firestore ical_cache — the Firebase function refreshes it from Airbnb every 10 min
+//   4. The Cloudflare Worker (live Airbnb fetch), only for units 3 couldn't supply
+//   5. Older saved copies (localStorage, then Firestore of any age) so a bad network
+//      never blanks the schedule; anything still missing is shown as an error, never as 0%.
+// Dates are stored as 'YYYY-MM-DD' strings and rebuilt into Date objects on load.
+// (Storing Date objects directly turned them into strings on reload, which made every
+//  day read as "open" — that was the blank-calendar / 0% occupancy bug.)
 let _icalCache = null;
+let _icalInflight = null;
 let _icalErrors = {};
-const ICAL_CACHE_KEY = 'bauICal_v4'; // v4: bust cache to pick up fresh Airbnb iCal with guest counts
-const ICAL_CACHE_TTL = 6 * 60 * 60 * 1000; // 6 hours — stale fallback persists much longer
+const ICAL_CACHE_KEY = 'bauICal_v5'; // v5: dates stored as YYYY-MM-DD and revived on load
+const ICAL_OLD_KEYS = ['bauICal_v4', 'bauICal_v3', 'bauICal_v2', 'bauICal'];
+const ICAL_CACHE_TTL = 15 * 60 * 1000;          // fresh localStorage copy: 15 min
+const ICAL_FIRESTORE_MAX_AGE = 2 * 60 * 60 * 1000; // Firestore copy counts as fresh for 2 hours
+
+function _isICalText(text) {
+  return typeof text === 'string' && text.includes('BEGIN:VCALENDAR') && text.includes('END:VCALENDAR');
+}
+
+function _toLocalDay(v) {
+  if (v instanceof Date) return isNaN(v) ? null : v;
+  if (typeof v !== 'string') return null;
+  const m = v.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const d = new Date(+m[1], +m[2] - 1, +m[3]);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+function _serializeICals(icals) {
+  const out = {};
+  for (const u of UNITS) {
+    out[u] = (icals[u] || []).map(ev => ({ ...ev, start: dayKey(ev.start), end: dayKey(ev.end) }));
+  }
+  return out;
+}
+
+function _reviveICals(data) {
+  if (!data || typeof data !== 'object') return null;
+  const out = {};
+  for (const u of UNITS) {
+    out[u] = (Array.isArray(data[u]) ? data[u] : [])
+      .map(ev => ({ ...ev, start: _toLocalDay(ev.start), end: _toLocalDay(ev.end) }))
+      .filter(ev => ev.start && ev.end);
+  }
+  return out;
+}
 
 function _loadICalsFromStorage(ignoreExpiry = false) {
   try {
+    ICAL_OLD_KEYS.forEach(k => localStorage.removeItem(k)); // old formats can't be read safely
     const raw = localStorage.getItem(ICAL_CACHE_KEY);
     if (!raw) return null;
     const { ts, data } = JSON.parse(raw);
     if (!ignoreExpiry && Date.now() - ts > ICAL_CACHE_TTL) return null; // expired
-    return data;
+    return _reviveICals(data);
   } catch(e) { return null; }
 }
 
 function _saveICalsToStorage(icals) {
   try {
-    // Don't overwrite a good cache with blank data
-    const bookingUnits = ['A','B','C','F'];
-    const totalEvents = bookingUnits.reduce((n, u) => n + (icals[u]||[]).length, 0);
-    if (totalEvents === 0) { console.warn('Skipping cache save — no events loaded'); return; }
-    localStorage.setItem(ICAL_CACHE_KEY, JSON.stringify({ ts: Date.now(), data: icals }));
+    localStorage.setItem(ICAL_CACHE_KEY, JSON.stringify({ ts: Date.now(), data: _serializeICals(icals) }));
   } catch(e) {}
+}
+
+function _clearICalCache() {
+  _icalCache = null;
+  _icalInflight = null;
+  try { localStorage.removeItem(ICAL_CACHE_KEY); } catch(e) {}
+}
+
+// Refresh buttons call this: drop every saved copy and reload the page
+window.refreshCalendar = function() {
+  _clearICalCache();
+  location.reload();
+};
+
+async function _readFirestoreICals() {
+  // Returns { unit: { events, ageMs } } for every unit with a valid iCal in Firestore
+  const found = {};
+  try {
+    const { collection, getDocs } = window._fb;
+    const snap = await getDocs(collection(db, 'ical_cache'));
+    snap.forEach(docSnap => {
+      const d = docSnap.data() || {};
+      if (!UNITS.includes(docSnap.id) || !_isICalText(d.raw)) return;
+      const fetchedMs = Date.parse(d.fetchedAt || '');
+      found[docSnap.id] = {
+        events: parseICal(d.raw),
+        ageMs: isNaN(fetchedMs) ? Infinity : Date.now() - fetchedMs,
+      };
+    });
+  } catch(e) {
+    console.warn('Firestore ical_cache read failed:', e.message);
+  }
+  return found;
 }
 
 async function fetchAllICals() {
   if (_icalCache) return _icalCache;
-  // Try localStorage cache first (fast path — skips all network calls)
+  // Several parts of the page ask at once (admin loads two views in parallel) — share one load
+  if (_icalInflight) return _icalInflight;
+
   const cached = _loadICalsFromStorage();
   if (cached) {
+    _icalErrors = {};
     _icalCache = cached;
-    console.log('iCal loaded from cache — events per unit:', Object.fromEntries(UNITS.map(u => [u, (cached[u]||[]).length])));
+    console.log('iCal loaded from cache — events per unit:', Object.fromEntries(UNITS.map(u => [u, cached[u].length])));
     return _icalCache;
   }
-  const icals = {};
-  _icalErrors = {};
-  // Fetch units with a small stagger to avoid hitting Airbnb simultaneously
-  for (const u of UNITS) {
-    try {
-      const text = await fetchICal(u); // fetchICal already retries once internally
-      if (!text || text.trim().length < 20) {
-        _icalErrors[u] = 'empty response after retry';
-        icals[u] = [];
-      } else {
-        icals[u] = parseICal(text);
-      }
-    } catch(e) {
-      _icalErrors[u] = e.message || 'fetch failed after retry';
-      icals[u] = [];
-    }
-    // Small gap between units to reduce simultaneous load on Airbnb/Worker
-    await new Promise(r => setTimeout(r, 300));
-  }
-  // For any unit that returned 0 events (failed or empty), patch in stale data for that unit
-  // This way a partial Worker failure never blanks out working units
-  const bookingUnits = ['A','B','C','F'];
-  const emptyUnits = UNITS.filter(u => !(icals[u]||[]).length);
-  if (emptyUnits.length > 0) {
-    // 1. Try stale localStorage first (fastest)
-    const stale = _loadICalsFromStorage(true); // ignoreExpiry, may be null
-    if (stale) {
-      for (const u of emptyUnits) {
-        if ((stale[u]||[]).length > 0) {
-          console.warn(`iCal unit ${u} returned empty — using stale localStorage data`);
-          icals[u] = stale[u];
-        }
+
+  const load = (async () => {
+    const icals = {};
+    const errors = {};
+    const source = {};
+
+    // 1. Firestore copy (one read, refreshed every 10 min by the Firebase function)
+    const fsICals = await _readFirestoreICals();
+    for (const u of UNITS) {
+      if (fsICals[u] && fsICals[u].ageMs <= ICAL_FIRESTORE_MAX_AGE) {
+        icals[u] = fsICals[u].events;
+        source[u] = 'firestore';
       }
     }
-    // 2. For still-empty units, fall back to Firestore ical_cache (written by Firebase function every 10 min)
-    const stillEmpty = UNITS.filter(u => !(icals[u]||[]).length);
-    if (stillEmpty.length > 0) {
+
+    // 2. Worker for anything Firestore couldn't give us
+    for (const u of UNITS.filter(u => !icals[u])) {
       try {
-        const { collection, getDocs } = window._fb;
-        const snap = await getDocs(collection(db, 'ical_cache'));
-        snap.forEach(docSnap => {
-          const unit = docSnap.id;
-          if (stillEmpty.includes(unit) && docSnap.data().raw) {
-            const parsed = parseICal(docSnap.data().raw);
-            if (parsed.length > 0) {
-              console.warn(`iCal unit ${unit} — using Firestore cache (fetched ${docSnap.data().fetchedAt || 'unknown'})`);
-              icals[unit] = parsed;
-              delete _icalErrors[unit]; // no longer an error
-            }
-          }
-        });
+        const text = await fetchICal(u); // retries once internally
+        if (_isICalText(text)) {
+          icals[u] = parseICal(text);
+          source[u] = 'worker';
+        } else {
+          errors[u] = 'not a calendar response';
+        }
       } catch(e) {
-        console.warn('Firestore ical_cache fallback failed:', e.message);
+        errors[u] = e.message || 'fetch failed';
+      }
+      await new Promise(r => setTimeout(r, 300)); // small gap to avoid hammering the Worker
+    }
+
+    // 3. Still missing: use an older copy rather than showing the unit as empty
+    const missing = UNITS.filter(u => !icals[u]);
+    if (missing.length) {
+      const stale = _loadICalsFromStorage(true);
+      for (const u of missing) {
+        if (stale && stale[u]) { icals[u] = stale[u]; source[u] = 'old saved copy'; delete errors[u]; }
+        else if (fsICals[u]) { icals[u] = fsICals[u].events; source[u] = 'old Firestore copy'; delete errors[u]; }
+        else { icals[u] = []; }
       }
     }
+
+    console.log('iCal sources:', source, 'events per unit:', Object.fromEntries(UNITS.map(u => [u, icals[u].length])));
+    if (Object.keys(errors).length) console.warn('iCal could not load for units:', errors);
+
+    _icalErrors = errors;
+    // Only keep a 15-min copy when every unit came from a fresh source
+    if (!Object.keys(errors).length && UNITS.every(u => source[u] === 'firestore' || source[u] === 'worker')) {
+      _saveICalsToStorage(icals);
+    }
+    return icals;
+  })();
+
+  _icalInflight = load;
+  try {
+    const icals = await load;
+    if (_icalInflight === load) _icalCache = icals;
+    return icals;
+  } finally {
+    if (_icalInflight === load) _icalInflight = null;
   }
-  const failed = Object.keys(_icalErrors);
-  if (failed.length) console.warn('iCal fetch issues for units:', _icalErrors);
-  else console.log('iCal loaded OK — events per unit:', Object.fromEntries(UNITS.map(u => [u, icals[u].length])));
-  _icalCache = icals;
-  _saveICalsToStorage(icals);
-  return icals;
 }
 
 async function getCheckoutSlots() {
@@ -1518,7 +1601,6 @@ window.togglePastSchedule = function() {
   window._showPastSchedule = !window._showPastSchedule;
   const btn = document.getElementById('past-toggle-btn');
   if (btn) btn.textContent = window._showPastSchedule ? '⬇ Hide past' : '⬆ Show past';
-  _icalCache = null; try { localStorage.removeItem(ICAL_CACHE_KEY); } catch(e) {} // force re-fetch so getDays picks up new range
   loadCleanerSchedule();
   // After rendering, scroll to today so past days are above (scroll up to see them)
   setTimeout(() => {
@@ -1547,7 +1629,7 @@ async function loadCleanerSchedule() {
     const banner = document.createElement('div');
     banner.id = 'ical-error-banner';
     banner.style.cssText = 'background:#fff3cd;border:1px solid #f0c040;border-radius:6px;padding:0.6rem 0.9rem;margin-bottom:0.75rem;font-size:0.78rem;color:#7a5c00;';
-    banner.innerHTML = `⚠️ Schedule data couldn't load for Unit${failedUnits.length>1?'s':''} ${failedUnits.join(', ')} — showing as TBD. Try refreshing. <button onclick="this.closest('div').remove();_icalCache=null;loadCleanerSchedule();" style="margin-left:0.5rem;font-size:0.72rem;border:1px solid #c8a830;background:none;border-radius:3px;padding:0.1rem 0.4rem;cursor:pointer;color:#7a5c00;">Retry</button>`;
+    banner.innerHTML = `⚠️ Schedule data couldn't load for Unit${failedUnits.length>1?'s':''} ${failedUnits.join(', ')} — showing as TBD. Try refreshing. <button onclick="window.refreshCalendar()" style="margin-left:0.5rem;font-size:0.72rem;border:1px solid #c8a830;background:none;border-radius:3px;padding:0.1rem 0.4rem;cursor:pointer;color:#7a5c00;">Retry</button>`;
     container.parentElement.insertBefore(banner, container);
   }
 
@@ -2141,7 +2223,7 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
   const icalWarning = icalLooksBlank
     ? `<div style="margin-top:0.5rem;padding:0.4rem 0.75rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;font-size:0.8rem;color:#7a5700;display:flex;align-items:center;gap:0.6rem;">
         ⚠️ Calendar data may not be loading correctly.
-        <button onclick="(async()=>{_icalCache=null;try{localStorage.removeItem(ICAL_CACHE_KEY);}catch(e){}document.getElementById('admin-schedule').dispatchEvent(new Event('rerender'));})();"
+        <button onclick="window.refreshCalendar()"
           style="font-size:0.75rem;padding:0.2rem 0.5rem;border:1px solid #c09000;border-radius:3px;background:#fff;color:#7a5700;cursor:pointer;white-space:nowrap;">
           🔄 Refresh calendar
         </button>
@@ -2151,7 +2233,7 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
   summary.innerHTML = `<div class="card-title">Summary</div>
     <div style="font-size:0.85rem;display:flex;gap:1rem;flex-wrap:wrap;">
       ${readyLine}
-      <span style="color:var(--muted);">📅 <strong>${pctNext30}%</strong> occupancy · next 30d &nbsp;|&nbsp; <strong>${pctPast30 !== null ? pctPast30 + '%' : '—'}</strong> · last 30d</span>
+      <span style="color:var(--muted);">📅 <strong>${icalLooksBlank ? '—' : pctNext30 + '%'}</strong> occupancy · next 30d &nbsp;|&nbsp; <strong>${pctPast30 !== null ? pctPast30 + '%' : '—'}</strong> · last 30d</span>
       <span style="color:var(--green);opacity:0.7;">✓ ${claimedCount}/${totalCheckouts} checkouts assigned · next 30 days</span>
       ${tbdLine}
       ${totalCheckouts - claimedCount > 0 ? `<span style="color:var(--accent);">○ ${totalCheckouts - claimedCount} confirmed uncovered</span>` : ''}
@@ -2507,7 +2589,6 @@ window.renderPreviewSchedule = async function renderPreviewSchedule() {
 
   // Fetch slots using the preview cleaner's schedule window (or 60 as default)
   loading.style.display = 'block';
-  _icalCache = null; try { localStorage.removeItem(ICAL_CACHE_KEY); } catch(e) {} // force fresh iCal fetch
   const savedUser = currentUser;
   currentUser = { ...currentUser, scheduleDays: window._previewScheduleDays || 60 };
   _previewSlots = await getCheckoutSlots();
