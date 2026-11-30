@@ -4262,11 +4262,15 @@ window.sendPaymentRequest = async function() {
   if (selectedKeys.length > 0) {
     try {
       const { doc, updateDoc } = window._fb;
-      await Promise.all(selectedKeys.map(key =>
+      // Only the first selected clean gets the full amount — the rest are marked paid with $0
+      // so the total doesn't get multiplied in the history view
+      const paymentGroupId = Date.now().toString(36);
+      await Promise.all(selectedKeys.map((key, idx) =>
         updateDoc(doc(db, 'history', key), {
           paymentRequested: true,
           paymentRequestedAt: new Date().toISOString(),
-          paymentAmount: amount
+          paymentAmount: idx === 0 ? amount : 0,
+          paymentGroup: paymentGroupId,
         })
       ));
     } catch(e) { /* non-blocking — SMS still sends */ }
@@ -4345,10 +4349,13 @@ function loadAdminHistory() {
       // Payment status for admin
       let paySection = '';
       if (r.paid) {
-        const paidAmt = r.paymentAmount ? ` $${parseFloat(r.paymentAmount).toFixed(2)}` : '';
+        // Only show dollar amount if non-zero (grouped payment extras get $0, show nothing)
+        const amt = parseFloat(r.paymentAmount) || 0;
+        const paidAmt = amt > 0 ? ` $${amt.toFixed(2)}` : '';
         paySection = `<span style="font-size:0.68rem;color:#2a6b4a;background:#e8f8ed;border:1px solid #a0d8b0;border-radius:3px;padding:0.2rem 0.5rem;">✅ Paid${paidAmt}</span>`;
       } else if (r.paymentRequested) {
-        const reqAmt = r.paymentAmount ? ` $${parseFloat(r.paymentAmount).toFixed(2)}` : '';
+        const amt = parseFloat(r.paymentAmount) || 0;
+        const reqAmt = amt > 0 ? ` $${amt.toFixed(2)}` : '';
         paySection = `<div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;justify-content:flex-end;">
           <span style="font-size:0.68rem;color:#b07d2a;background:#fff8e1;border:1px solid #f0c040;border-radius:3px;padding:0.2rem 0.5rem;">💵 Requested${reqAmt}</span>
           <button onclick="adminMarkPaid('${r._key}')" style="font-family:'DM Mono',monospace;font-size:0.65rem;padding:0.2rem 0.5rem;border:1px solid #2a6b4a;border-radius:3px;background:#f0faf4;color:#2a6b4a;cursor:pointer;touch-action:manipulation;white-space:nowrap;">Mark Paid</button>
@@ -4570,7 +4577,8 @@ function buildHistoryRow(r, acc) {
   } else {
     let payBadge = '';
     if (r.paid) {
-      const paidAmt2 = r.paymentAmount ? ` $${parseFloat(r.paymentAmount).toFixed(2)}` : '';
+      const amt2 = parseFloat(r.paymentAmount) || 0;
+      const paidAmt2 = amt2 > 0 ? ` $${amt2.toFixed(2)}` : '';
       payBadge = `<span style="font-size:0.7rem;color:#2a6b4a;background:#e8f8ed;border:1px solid #a0d8b0;border-radius:3px;padding:0.2rem 0.5rem;white-space:nowrap;">✅ Paid${paidAmt2}</span>`;
 
     } else if (r.paymentRequested) {
