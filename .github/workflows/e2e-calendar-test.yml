@@ -1,0 +1,22 @@
+name: e2e calendar reload test (temporary)
+on:
+  push:
+    branches: [fix-calendar-reload]
+    paths: ['.github/workflows/e2e-calendar-test.yml', '.github/e2e/**', 'index.html']
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: |
+          mkdir -p /tmp/site/new /tmp/site/old
+          cp index.html apple-touch-icon.png /tmp/site/new/
+          git show origin/main:index.html > /tmp/site/old/index.html
+          cd /tmp/site && (python3 -m http.server 8080 >/dev/null 2>&1 &)
+      - run: cd .github/e2e && npm init -y >/dev/null && npm i playwright@1.49.1 && npx playwright install --with-deps chromium
+      - run: node .github/e2e/reload-test.mjs http://localhost:8080/old/ BEFORE 6
+      - run: node .github/e2e/reload-test.mjs http://localhost:8080/new/ AFTER 20
+      - run: node .github/e2e/reload-test.mjs http://localhost:8080/new/ AFTER 6 Asia/Tokyo
