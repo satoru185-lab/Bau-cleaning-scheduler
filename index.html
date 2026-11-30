@@ -2114,8 +2114,8 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
 
   const summary = document.createElement('div');
   summary.className = 'card';
-  // Detect blank iCal (all units open in next 30d is suspicious if pctNext30 = 0)
-  const icalLooksBlank = pctNext30 === 0 && bookedNext30 === 0;
+  // Only warn when iCal fetches actually failed — not just when occupancy happens to be 0%
+  const icalLooksBlank = Object.keys(_icalErrors || {}).length > 0;
   const icalWarning = icalLooksBlank
     ? `<div style="margin-top:0.5rem;padding:0.4rem 0.75rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;font-size:0.8rem;color:#7a5700;display:flex;align-items:center;gap:0.6rem;">
         ⚠️ Calendar data may not be loading correctly.
