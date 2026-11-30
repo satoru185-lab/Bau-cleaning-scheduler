@@ -3674,12 +3674,19 @@ const OWNER_CASHTAG = 'SatoruBauman';
 // Ntfy.sh push notification topic (Satoru's private channel)
 const NTFY_TOPIC = 'bau-cleaning-satoru-7x9k';
 
+// Strip non-ASCII so HTTP headers don't get rejected (emojis in Title silently fail)
+function asciiOnly(str) {
+  return String(str).replace(/[^\x00-\x7F]/g, '').trim();
+}
+
 // Send a push notification to Satoru via ntfy.sh
 async function notifySatoru(title, body, tags = 'broom', extraHeaders = {}) {
   try {
+    const safeHeaders = {};
+    for (const [k, v] of Object.entries(extraHeaders)) safeHeaders[k] = asciiOnly(v);
     await fetch(`https://ntfy.sh/${NTFY_TOPIC}`, {
       method: 'POST',
-      headers: { 'Title': title, 'Priority': 'default', 'Tags': tags, ...extraHeaders },
+      headers: { 'Title': asciiOnly(title), 'Priority': 'default', 'Tags': tags, ...safeHeaders },
       body
     });
   } catch(e) { /* silent */ }
