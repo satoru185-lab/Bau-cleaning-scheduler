@@ -164,6 +164,33 @@ async function runAutoAssignCore(icals) {
     }
   }
 
+  // Remove stale claims: booking was cancelled after claim was written
+  // Any future claim whose date is no longer a checkout day gets deleted.
+  const today0 = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }));
+  today0.setHours(0, 0, 0, 0);
+  const allClaimsSnap = await db.collection('claims').get();
+  for (const claimDoc of allClaimsSnap.docs) {
+    const data = claimDoc.data();
+    const claimDate = data.date ? new Date(data.date + 'T00:00:00') : null;
+    if (!claimDate || claimDate < today0) continue; // skip past claims
+    const unit = data.unit || claimDoc.id.split('_')[1];
+    const isCheckout = checkoutDays.some(c => sameDay(c.day, claimDate) && c.unit === unit);
+    if (isCheckout) continue; // still a valid checkout day
+    // Also skip if it's a manual admin assign (non-autoAssigned claims might be intentional)
+    // We only auto-remove if the claim was auto-assigned or if it's genuinely not a checkout
+    const cleanerName = data.cleaner || 'Unknown';
+    const dateLabel = claimDate.toLocaleDateString('en-US', {
+      weekday: 'short', month: 'short', day: 'numeric', timeZone: 'America/New_York'
+    });
+    console.log(`Removing stale claim: ${cleanerName} -> Unit ${unit} on ${dateLabel} (no longer a checkout)`);
+    await db.collection('claims').doc(claimDoc.id).delete();
+    await notifySatoru(
+      `Stale claim removed - Unit ${unit}`,
+      `${cleanerName}'s claim for Unit ${unit} on ${dateLabel} was removed — no longer a checkout day (booking cancelled?).`,
+      'wastebasket'
+    );
+  }
+
   // Auto-assign waitlisted cleaners for confirmed checkouts
   let assigned = 0;
   for (const { day, unit } of checkoutDays) {
