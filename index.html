@@ -1860,30 +1860,66 @@ function makeICS(slots) {
   ].join('\r\n');
 }
 
-async function openAppleCal() {
+function openAppleCal() {
+  // Build ICS and trigger download via Blob URL — iOS Safari will offer "Open in Calendar"
+  // No Worker redirect needed; keeps the user in the app.
   const ics = makeICS(pendingCalendarSlots);
-  // Store ICS in Firestore with a random short key, then navigate to Worker with just that key
-  const { doc, setDoc } = window._fb;
-  const key = Math.random().toString(36).slice(2, 8);
-  await setDoc(doc(db, 'ics_temp', key), { ics, created: Date.now() });
+  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'cleaning.ics';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 2000);
   dismissCalendarPrompt();
-  window.location.href = 'https://bau-cal.hstksdrsk7.workers.dev/?key=' + key;
 }
 
 function googleCalLinkSingle(date, unit) {
-  // Google Calendar only supports one event per link, so open one tab per slot
+  // Google Calendar event link — one event per URL
   const start = toICSLocal(date, 11);
   const end   = toICSLocal(date, 16);
-  const title = encodeURIComponent(`🧹 Clean Unit ${unit}`);
+  const title = encodeURIComponent(`Clean Unit ${unit}`);
   const details = encodeURIComponent(`Cleaning job at Bau Guesthaus — Unit ${unit}`);
   return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${title}&dates=${start}/${end}&details=${details}`;
 }
 
 function openAllGoogleCal() {
-  pendingCalendarSlots.forEach(({date, unit}) => {
-    window.open(googleCalLinkSingle(date, unit), '_blank');
-  });
-  dismissCalendarPrompt();
+  // For a single slot, navigate in same tab (no popup block).
+  // For multiple slots, the prompt shows individual links — this handles the fallback.
+  if (pendingCalendarSlots.length === 1) {
+    const { date, unit } = pendingCalendarSlots[0];
+    dismissCalendarPrompt();
+    window.location.href = googleCalLinkSingle(date, unit);
+  } else {
+    // Show each slot as a tappable link — window.open is blocked on mobile Safari
+    showGoogleCalLinks();
+  }
+}
+
+function showGoogleCalLinks() {
+  // Replace the calendar prompt body with individual Google Calendar links
+  const prompt = document.getElementById('cal-prompt');
+  if (!prompt) return;
+  const links = pendingCalendarSlots.map(({date, unit}) => {
+    const label = new Date(date + 'T12:00:00').toLocaleDateString('en-US', { weekday:'short', month:'short', day:'numeric' });
+    const href = googleCalLinkSingle(date, unit);
+    return `<a href="${href}" target="_blank" rel="noopener"
+      style="display:block;padding:0.65rem 0.8rem;margin-bottom:0.4rem;border-radius:10px;
+             border:1.5px solid #4285f4;background:#f0f4ff;color:#1a56c4;
+             font-size:0.82rem;font-weight:600;text-decoration:none;text-align:center;">
+      🗓 Unit ${unit} · ${label}
+    </a>`;
+  }).join('');
+  prompt.innerHTML = `
+    <div style="font-weight:600;font-size:0.82rem;margin-bottom:0.5rem;color:#111;">Tap each to add to Google Calendar:</div>
+    ${links}
+    <button onclick="dismissCalendarPrompt()"
+      style="width:100%;padding:0.6rem;border-radius:10px;border:1.5px solid #ccc;
+             background:#f5f5f5;font-size:0.78rem;color:#555;cursor:pointer;font-family:inherit;margin-top:0.2rem;">
+      Done
+    </button>
+  `;
 }
 
 function dismissCalendarPrompt() {
