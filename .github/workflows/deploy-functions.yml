@@ -1,0 +1,46 @@
+name: Deploy Firebase functions
+
+# Deploys functions/ to Firebase whenever it changes on main, so fixes go live
+# without running `firebase deploy` by hand. Uses the same service account
+# key as the auto-assign workflow (secret FIREBASE_SERVICE_ACCOUNT); that
+# account needs these roles in Google Cloud IAM: Cloud Functions Admin,
+# Cloud Scheduler Admin, Service Account User, Artifact Registry Administrator.
+
+on:
+  push:
+    branches: [main]
+    paths: ['functions/**']
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-functions
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install function dependencies
+        run: npm ci
+        working-directory: functions
+
+      - name: Deploy functions
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "Secret FIREBASE_SERVICE_ACCOUNT is missing." >&2
+            exit 1
+          fi
+          KEY="$RUNNER_TEMP/firebase-key.json"
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$KEY"
+          trap 'rm -f "$KEY"' EXIT
+          export GOOGLE_APPLICATION_CREDENTIALS="$KEY"
+          npx --yes firebase-tools@latest deploy --only functions \
+            --project bau-guesthaus-cleaning --non-interactive
