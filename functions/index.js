@@ -49,6 +49,11 @@ function parseICal(text) {
     const dtstart = block.match(/DTSTART[^:]*:(\d+)/)?.[1];
     const dtend   = block.match(/DTEND[^:]*:(\d+)/)?.[1];
     if (!dtstart || !dtend) continue;
+    // Airbnb lists blocked nights (prep time, owner blocks) as "Not available"
+    // events. They are not stays, so they must not count as checkouts.
+    // Same rule as parseICal in index.html.
+    const summary = block.match(/SUMMARY:(.+)/)?.[1]?.trim() || '';
+    if (/not available/i.test(summary)) continue;
     const parseDate = s => new Date(
       `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)}T12:00:00`
     );
@@ -290,7 +295,17 @@ async function morningAlertsAlreadySent(todayKey) {
   });
 }
 
-async function runMorningReminder() {
+// A claim is a real cleaning only if that unit has a checkout today
+// (E is A+B combined, so an E checkout also counts for A and B). If a unit's
+// calendar couldn't be read, keep its claim rather than drop a real cleaning.
+function isCleaningDay(icals, unit, day) {
+  const isOut = u => ['checkout', 'both'].includes(classifyDay(icals[u] || [], day));
+  if (!(icals[unit] || []).length) return true;
+  if (isOut(unit)) return true;
+  return (unit === 'A' || unit === 'B') && isOut('E');
+}
+
+async function runMorningReminder(icals) {
   const todayKey = etDateKey(new Date());
   const label    = dayLabelOf(todayKey);
   if (await morningAlertsAlreadySent(todayKey)) {
@@ -298,12 +313,18 @@ async function runMorningReminder() {
     return;
   }
 
+  const today = new Date(`${todayKey}T12:00:00`);
   const byCleaner = {};
   const claimsSnap = await db.collection('claims').get();
   claimsSnap.forEach(d => {
-    const { cleaner, unit } = d.data();
+    const { cleaner } = d.data();
+    const unit = d.data().unit || d.id.split('_')[1];
     if (d.id.split('_')[0] !== todayKey || !cleaner) return;
-    (byCleaner[cleaner] ||= new Set()).add(unit || d.id.split('_')[1]);
+    if (!isCleaningDay(icals, unit, today)) {
+      console.log(`morning-reminder: skipping ${cleaner} Unit ${unit}, no checkout today`);
+      return;
+    }
+    (byCleaner[cleaner] ||= new Set()).add(unit);
   });
   if (Object.keys(byCleaner).length === 0) {
     console.log('morning-reminder: no cleans today, skipping');
@@ -349,7 +370,7 @@ exports.autoAssign = onSchedule(
 
     // 9 AM window: fire between 9:00 and 9:09 ET
     if (hourET === 9 && minET < 10) {
-      try { await runMorningReminder(); } catch (e) { console.warn('morning-reminder failed:', e.message); }
+      try { await runMorningReminder(icals); } catch (e) { console.warn('morning-reminder failed:', e.message); }
     }
 
     await runAutoAssignCore(icals);

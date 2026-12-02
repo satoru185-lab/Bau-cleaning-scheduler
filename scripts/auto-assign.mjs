@@ -47,6 +47,11 @@ function parseICal(text) {
     const dtstart = block.match(/DTSTART[^:]*:(\d+)/)?.[1];
     const dtend   = block.match(/DTEND[^:]*:(\d+)/)?.[1];
     if (!dtstart || !dtend) continue;
+    // Airbnb lists blocked nights (prep time, owner blocks) as "Not available"
+    // events. They are not stays, so they must not count as checkouts.
+    // Same rule as parseICal in index.html.
+    const summary = block.match(/SUMMARY:(.+)/)?.[1]?.trim() || '';
+    if (/not available/i.test(summary)) continue;
     const parseDate = s => new Date(
       `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)}T12:00:00`
     );
