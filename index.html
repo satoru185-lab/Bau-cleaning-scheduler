@@ -3424,6 +3424,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
 
   // Also include assigned cleans beyond the cleaner's schedule window
   // (e.g. admin assigned a date 3 weeks out but the cleaner only sees 2 weeks)
+  // Only include if the iCal still confirms it as a checkout day — skip stale claims from cancelled bookings.
   const today0 = new Date(); today0.setHours(0,0,0,0);
   const icals = _icalCache || {};
   for (const [key, c] of Object.entries(claims || {})) {
@@ -3435,10 +3436,15 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
     if (isNaN(day) || day < today0) continue;
     if (completedKeys.has(`${dStr}_${unit}`)) continue;
     const isAB = unit === 'A' || unit === 'B';
+    // Validate against iCal: skip claim if the booking was cancelled (no longer a checkout)
+    const icalStatus = classifyDay(icals[unit]||[], day);
+    const eStatus = isAB ? classifyDay(icals['E']||[], day) : null;
+    const isValidCheckout = icalStatus === 'checkout' || icalStatus === 'both'
+      || (isAB && (eStatus === 'checkout' || eStatus === 'both'));
+    if (!isValidCheckout) continue; // stale claim — booking cancelled
     const nights = getNights(icals[unit]||[], day) || (isAB ? getNights(icals['E']||[], day) : null);
     const icalGuests = getGuests(icals[unit]||[], day) || (isAB ? getGuests(icals['E']||[], day) : null);
-    const eStatus = isAB ? classifyDay(icals['E']||[], day) : null;
-    const combinedE = isAB && (eStatus === 'checkout' || eStatus === 'both') && !classifyDay(icals[unit]||[], day);
+    const combinedE = isAB && (eStatus === 'checkout' || eStatus === 'both') && !icalStatus;
     mySlots.push({ day, unit, nights, guests: guestsFor(day, unit, icalGuests), key, combinedE });
   }
   mySlots.sort((a, b) => a.day - b.day || a.unit.localeCompare(b.unit));
