@@ -2589,7 +2589,8 @@ const PREVIEW_ACCESS_DESC = {
 
 let _previewClaims = {};
 let _previewTbdClaims = {};
-let _previewSlots = null;
+let _previewSlots = null;      // checkout slots (for cleaner sub-view)
+let _previewFullSlots = null;  // full schedule (for admin all-days view)
 let _previewListenersStarted = false;
 let _previewCompletedKeys = new Set();
 
@@ -2604,11 +2605,18 @@ window._doRenderPreview = function _doRenderPreview() {
   const previewDays = window._previewScheduleDays || 60;
   const labelEl = document.getElementById('preview-cleaner-label');
   if (labelEl) labelEl.textContent = window._previewCleanerName ? `${previewName} · ${previewDays}-day window` : '';
-  const fakeUser = { name: previewName, role: 'cleaner', accessLevel: access, scheduleDays: previewDays };
-  const savedUser = currentUser;
-  currentUser = fakeUser;
-  renderCleanerSchedule(_previewSlots, _previewClaims, _previewTbdClaims, container, _previewCompletedKeys);
-  currentUser = savedUser;
+
+  // Admin preview always shows the full schedule (every day, every unit status)
+  // so you can see quiet days, ongoing stays, open units — not just cleaning days.
+  if (_previewFullSlots) {
+    renderAdminSchedule(_previewFullSlots, _previewSlots, _previewClaims, _previewTbdClaims, container, _previewCompletedKeys, new Set(), {});
+  } else {
+    const fakeUser = { name: previewName, role: 'cleaner', accessLevel: access, scheduleDays: previewDays };
+    const savedUser = currentUser;
+    currentUser = fakeUser;
+    renderCleanerSchedule(_previewSlots, _previewClaims, _previewTbdClaims, container, _previewCompletedKeys);
+    currentUser = savedUser;
+  }
 }
 
 window.renderPreviewSchedule = async function renderPreviewSchedule() {
@@ -2623,11 +2631,14 @@ window.renderPreviewSchedule = async function renderPreviewSchedule() {
     sel.addEventListener('change', () => window._doRenderPreview());
   }
 
-  // Fetch slots using the preview cleaner's schedule window (or 60 as default)
+  // Fetch both: full schedule (all days/statuses) and checkout slots (for assign dropdowns)
   loading.style.display = 'block';
   const savedUser = currentUser;
   currentUser = { ...currentUser, scheduleDays: window._previewScheduleDays || 60 };
-  _previewSlots = await getCheckoutSlots();
+  [_previewFullSlots, _previewSlots] = await Promise.all([
+    getFullSchedule(window._previewScheduleDays || 60, 0),
+    getCheckoutSlots()
+  ]);
   currentUser = savedUser;
   loading.style.display = 'none';
 
