@@ -2204,7 +2204,8 @@ async function loadAdminSchedule() {
 
   // Past occupancy comes from the booking log (wait for this page's own log update first)
   (async () => {
-    if (_bookingSyncPromise) await _bookingSyncPromise;
+    // (but never wait long: a write that can't reach Firestore would otherwise hold it up forever)
+    if (_bookingSyncPromise) await Promise.race([_bookingSyncPromise, new Promise(r => setTimeout(r, 8000))]);
     await loadBookingLog();
     reRenderAdmin();
   })();
