@@ -38,7 +38,10 @@ for (const sc of scenarios) {
   if (sc.coverage) seed[BL.META_ID] = { from: sc.coverage };
   await ctx.addInitScript((seedJson) => {
     localStorage.setItem('savedUser', JSON.stringify({ name: 'Satoru', role: 'admin' }));
-    const store = new Map(Object.entries(JSON.parse(seedJson)));
+    // Keep the fake collection across reloads, like the real one
+    const kept = sessionStorage.getItem('__fakeBookings');
+    const store = new Map(Object.entries(JSON.parse(kept || seedJson)));
+    const persist = () => sessionStorage.setItem('__fakeBookings', JSON.stringify(Object.fromEntries(store)));
     window.__fakeBookings = store;
     const fake = x => x && x.__fakeBookings;
     const pass = (s, f) => (f || []).every(([field, op, v]) => op === '>=' ? (s[field] !== undefined && s[field] >= v) : true);
@@ -59,9 +62,9 @@ for (const sc of scenarios) {
             return { size: rows.length, forEach: cb => rows.forEach(([id, s]) => cb({ id, data: () => ({ ...s }) })) };
           },
           getDoc: async r => fake(r) ? { id: r.id, exists: () => store.has(r.id), data: () => store.get(r.id) } : o.getDoc(r),
-          setDoc: async (r, d, opt) => fake(r) ? void store.set(r.id, { ...d }) : o.setDoc(r, d, opt),
-          updateDoc: async (r, d) => fake(r) ? void store.set(r.id, { ...store.get(r.id), ...d }) : o.updateDoc(r, d),
-          deleteDoc: async r => fake(r) ? void store.delete(r.id) : o.deleteDoc(r),
+          setDoc: async (r, d, opt) => fake(r) ? void (store.set(r.id, { ...d }), persist()) : o.setDoc(r, d, opt),
+          updateDoc: async (r, d) => fake(r) ? void (store.set(r.id, { ...store.get(r.id), ...d }), persist()) : o.updateDoc(r, d),
+          deleteDoc: async r => fake(r) ? void (store.delete(r.id), persist()) : o.deleteDoc(r),
         };
       }
     });
@@ -82,8 +85,9 @@ for (const sc of scenarios) {
   else if (exp.pastDays < 30) expectedPast = `${exp.pastPct}% · last ${exp.pastDays} days`;
   else expectedPast = `${exp.pastPct}% · last 30d`;
 
-  for (const load of [1, 2]) {
-    if (load === 1) await page.goto(baseUrl); else await page.reload();
+  for (const load of [1, 2, 3]) {
+    if (load === 1) await page.goto(baseUrl);
+    else { if (load === 3) await page.evaluate(() => localStorage.removeItem('bauBookingSync_v1')); await page.reload(); }
     let line = 'TIMEOUT';
     try {
       await page.waitForFunction(() => /occupancy · next 30d/.test(document.body.innerText), null, { timeout: 90000 });
