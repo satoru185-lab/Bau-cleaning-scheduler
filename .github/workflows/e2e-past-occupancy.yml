@@ -1,0 +1,17 @@
+name: Temporary past-occupancy test
+on:
+  push:
+    branches: [past-occupancy]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node .github/e2e/booking-log.test.cjs .
+      - run: npm i --no-save playwright@1.49.0 && npx playwright install --with-deps chromium
+      - run: python3 -m http.server 8080 &
+      - run: sleep 2 && node .github/e2e/past-occupancy-test.mjs http://localhost:8080/index.html America/New_York
+      - run: node .github/e2e/past-occupancy-test.mjs http://localhost:8080/index.html Asia/Tokyo
