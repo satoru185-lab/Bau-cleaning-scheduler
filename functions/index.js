@@ -1,6 +1,7 @@
 const { onSchedule } = require('firebase-functions/v2/scheduler');
 const { initializeApp } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
+const BookingLog = require('./booking-log');
 
 initializeApp();
 const db = getFirestore();
@@ -76,8 +77,45 @@ function classifyDay(events, day) {
   return 'open';
 }
 
+// Save every stay in the fresh feeds to bookings/ (same rules as the app; see booking-log.js).
+// Airbnb drops stays from the feed after checkout, so this log is what past occupancy is counted from.
+async function syncBookingLog(rawByUnit) {
+  const freshUnits = Object.keys(rawByUnit);
+  if (!freshUnits.length) return;
+  const today = BookingLog.nyDayKey();
+  const feed = [];
+  const feedCounts = {};
+  for (const u of freshUnits) {
+    const stays = BookingLog.staysFromICalText(u, rawByUnit[u]);
+    feedCounts[u] = stays.length;
+    feed.push(...stays);
+  }
+  const snap = await db.collection('bookings').where('end', '>=', today).get();
+  const saved = [];
+  snap.forEach(d => { if (d.id !== BookingLog.META_ID) saved.push({ id: d.id, ...d.data() }); });
+  const plan = BookingLog.planSync(saved, feed, freshUnits, feedCounts, today);
+  const now = new Date().toISOString();
+  for (const s of plan.add) {
+    await db.collection('bookings').doc(s.id).set({ unit: s.unit, start: s.start, end: s.end, nights: s.nights, firstSeen: now, source: 'function' });
+  }
+  for (const s of plan.shorten) {
+    await db.collection('bookings').doc(s.id).update({ end: s.end, nights: s.nights, shortenedAt: now });
+  }
+  for (const id of plan.remove) {
+    await db.collection('bookings').doc(id).delete();
+  }
+  const meta = await db.collection('bookings').doc(BookingLog.META_ID).get();
+  if (!meta.exists) {
+    await db.collection('bookings').doc(BookingLog.META_ID).set({ from: today, startedAt: now, note: 'First night the booking log is complete from' });
+  }
+  if (plan.add.length || plan.shorten.length || plan.remove.length) {
+    console.log('Booking log updated:', { added: plan.add.length, shortened: plan.shorten.length, removed: plan.remove.length });
+  }
+}
+
 async function fetchAllICals() {
   const icals = {};
+  const rawByUnit = {};
   await Promise.all(UNITS.map(async unit => {
     const url = ICAL_URLS[unit];
     if (!url) { icals[unit] = []; return; }
@@ -86,6 +124,7 @@ async function fetchAllICals() {
       const text = await res.text();
       if (text.trim().length > 20) {
         icals[unit] = parseICal(text);
+        if (text.includes('BEGIN:VCALENDAR') && text.includes('END:VCALENDAR')) rawByUnit[unit] = text;
         // Save raw iCal text to Firestore so the Worker can serve it
         await db.collection('ical_cache').doc(unit).set({
           raw: text,
@@ -102,6 +141,11 @@ async function fetchAllICals() {
       icals[unit] = [];
     }
   }));
+  try {
+    await syncBookingLog(rawByUnit);
+  } catch (e) {
+    console.warn('Booking log update failed:', e.message);
+  }
   return icals;
 }
 

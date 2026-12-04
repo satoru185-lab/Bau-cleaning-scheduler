@@ -708,6 +708,7 @@ body { padding-bottom: 5rem; }
 
 <!-- Bottom nav removed — tabs moved to top -->
 
+<script src="booking-log.js"></script>
 <script type="module">
 // ── Firebase config ───────────────────────────────────────
 const FIREBASE_CONFIG = {
@@ -1244,6 +1245,102 @@ function getGuests(events, day) {
   return null;
 }
 
+// ── Booking log (past occupancy) ─────────────────────────────
+// Airbnb's feeds drop a stay as soon as its checkout day passes, so past occupancy
+// can't come from the feed. Every fresh feed read saves each stay it contains to
+// Firestore bookings/{unit}_{start}_{end} (logic in booking-log.js). The admin
+// summary then counts the last 30 nights from that log. bookings/_coverage holds
+// the first night the log is complete from.
+const BOOKING_SYNC_KEY = 'bauBookingSync_v1';
+const BOOKING_SYNC_EVERY = 20 * 60 * 1000; // at most every 20 min per device
+let _bookingSyncPromise = null;
+let bookingLog = { stays: [], coverageFrom: null, loaded: false };
+
+function feedStaysFromICals(icals) {
+  const out = [];
+  for (const u of UNITS) {
+    for (const ev of (icals && icals[u]) || []) {
+      if (!(ev.start instanceof Date) || !(ev.end instanceof Date)) continue;
+      const start = dayKey(ev.start), end = dayKey(ev.end); // parseDate built these from the feed's own dates
+      if (end <= start) continue;
+      out.push({ id: BookingLog.stayId(u, start, end), unit: u, start, end, nights: BookingLog.daysBetween(start, end) });
+    }
+  }
+  return out;
+}
+
+function syncBookingLog(icals, freshUnits, force = false) {
+  if (!window.BookingLog || !freshUnits || !freshUnits.length) return Promise.resolve();
+  if (_bookingSyncPromise) return _bookingSyncPromise;
+  if (!force) {
+    try {
+      const last = +localStorage.getItem(BOOKING_SYNC_KEY) || 0;
+      if (Date.now() - last < BOOKING_SYNC_EVERY) return Promise.resolve();
+    } catch(e) {}
+  }
+  _bookingSyncPromise = (async () => {
+    try {
+      const { collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, query, where } = window._fb;
+      const today = BookingLog.nyDayKey();
+      const feed = feedStaysFromICals(icals);
+      const feedCounts = {};
+      feed.forEach(s => { feedCounts[s.unit] = (feedCounts[s.unit] || 0) + 1; });
+      // Saved stays that could still be in the feed (checkout today or later)
+      const snap = await getDocs(query(collection(db, 'bookings'), where('end', '>=', today)));
+      const saved = [];
+      snap.forEach(d => { if (d.id !== BookingLog.META_ID) saved.push({ id: d.id, ...d.data() }); });
+      const plan = BookingLog.planSync(saved, feed, freshUnits, feedCounts, today);
+      const now = new Date().toISOString();
+      for (const s of plan.add) {
+        await setDoc(doc(db, 'bookings', s.id), { unit: s.unit, start: s.start, end: s.end, nights: s.nights, firstSeen: now, source: 'app' });
+      }
+      for (const s of plan.shorten) {
+        await updateDoc(doc(db, 'bookings', s.id), { end: s.end, nights: s.nights, shortenedAt: now });
+      }
+      for (const id of plan.remove) {
+        await deleteDoc(doc(db, 'bookings', id));
+      }
+      const meta = await getDoc(doc(db, 'bookings', BookingLog.META_ID));
+      if (!meta.exists()) {
+        await setDoc(doc(db, 'bookings', BookingLog.META_ID), { from: today, startedAt: now, note: 'First night the booking log is complete from' });
+      }
+      try { localStorage.setItem(BOOKING_SYNC_KEY, String(Date.now())); } catch(e) {}
+      if (plan.add.length || plan.shorten.length || plan.remove.length) {
+        console.log('Booking log updated:', { added: plan.add.length, shortened: plan.shorten.length, removed: plan.remove.length });
+      }
+    } catch(e) {
+      console.warn('Booking log update failed:', e.message);
+    } finally {
+      _bookingSyncPromise = null;
+    }
+  })();
+  return _bookingSyncPromise;
+}
+
+async function loadBookingLog() {
+  try {
+    const { collection, getDocs } = window._fb;
+    const snap = await getDocs(collection(db, 'bookings'));
+    const stays = [];
+    let coverageFrom = null;
+    snap.forEach(d => {
+      const data = d.data() || {};
+      if (d.id === BookingLog.META_ID) { if (/^\d{4}-\d{2}-\d{2}$/.test(data.from || '')) coverageFrom = data.from; return; }
+      stays.push({ id: d.id, ...data });
+    });
+    bookingLog = { stays, coverageFrom, loaded: true };
+  } catch(e) {
+    console.warn('Booking log read failed:', e.message);
+    bookingLog = { stays: [], coverageFrom: null, loaded: false };
+  }
+  return bookingLog;
+}
+
+function formatKeyShort(key) {
+  const d = new Date(+key.slice(0,4), +key.slice(5,7) - 1, +key.slice(8,10));
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
 // ── iCal cache ────────────────────────────────────────────
 // Where calendar data comes from, in order:
 //   1. In-memory copy (this page session)
@@ -1258,6 +1355,7 @@ function getGuests(events, day) {
 let _icalCache = null;
 let _icalInflight = null;
 let _icalErrors = {};
+let _icalFreshUnits = []; // units whose data in _icalCache was read fresh (not an old fallback copy)
 const ICAL_CACHE_KEY = 'bauICal_v5'; // v5: dates stored as YYYY-MM-DD and revived on load
 const ICAL_OLD_KEYS = ['bauICal_v4', 'bauICal_v3', 'bauICal_v2', 'bauICal'];
 const ICAL_CACHE_TTL = 15 * 60 * 1000;          // fresh localStorage copy: 15 min
@@ -1354,6 +1452,7 @@ async function fetchAllICals() {
   const cached = _loadICalsFromStorage();
   if (cached) {
     _icalErrors = {};
+    _icalFreshUnits = UNITS.slice(); // this copy is only saved when every unit was fresh
     _icalCache = cached;
     console.log('iCal loaded from cache — events per unit:', Object.fromEntries(UNITS.map(u => [u, cached[u].length])));
     return _icalCache;
@@ -1404,6 +1503,7 @@ async function fetchAllICals() {
     if (Object.keys(errors).length) console.warn('iCal could not load for units:', errors);
 
     _icalErrors = errors;
+    _icalFreshUnits = UNITS.filter(u => source[u] === 'firestore' || source[u] === 'worker');
     // Only keep a 15-min copy when every unit came from a fresh source
     if (!Object.keys(errors).length && UNITS.every(u => source[u] === 'firestore' || source[u] === 'worker')) {
       _saveICalsToStorage(icals);
@@ -1415,6 +1515,7 @@ async function fetchAllICals() {
   try {
     const icals = await load;
     if (_icalInflight === load) _icalCache = icals;
+    syncBookingLog(icals, _icalFreshUnits); // remember every stay seen, for past occupancy (runs in background)
     return icals;
   } finally {
     if (_icalInflight === load) _icalInflight = null;
@@ -2071,7 +2172,6 @@ window.unclaim = async function(key) {
 // ── Admin view ───────────────────────────────────────────
 let adminSlots = [], adminCleanerNames = [];
 let adminFullSlots = [];
-let adminHistoryNights = {}; // key → nights, for accurate past occupancy
 
 async function loadAdminSchedule() {
   const container = document.getElementById('admin-schedule');
@@ -2095,12 +2195,19 @@ async function loadAdminSchedule() {
     // Debounce: multiple simultaneous snapshot fires collapse into one render
     clearTimeout(_reRenderTimer);
     _reRenderTimer = setTimeout(() => {
-      renderAdminSchedule(adminFullSlots, adminSlots, latestAdminClaims, latestAdminTbdClaims, container, adminCompletedKeys, adminStagedKeys, adminHistoryNights);
+      renderAdminSchedule(adminFullSlots, adminSlots, latestAdminClaims, latestAdminTbdClaims, container, adminCompletedKeys, adminStagedKeys);
     }, 80);
   }
 
   // "Show past" toggle fires a custom event on the container
   container.addEventListener('rerender', reRenderAdmin);
+
+  // Past occupancy comes from the booking log (wait for this page's own log update first)
+  (async () => {
+    if (_bookingSyncPromise) await _bookingSyncPromise;
+    await loadBookingLog();
+    reRenderAdmin();
+  })();
 
   onSnapshot(collection(db, 'cleaners'), snap => {
     adminCleanerNames = [];
@@ -2110,17 +2217,7 @@ async function loadAdminSchedule() {
 
   onSnapshot(collection(db, 'history'), histSnap => {
     adminCompletedKeys = new Set();
-    adminHistoryNights = {};
-    histSnap.forEach(d => {
-      adminCompletedKeys.add(d.id);
-      const data = d.data();
-      if (data.nights) {
-        // Use the date field for occupancy keying, not the doc ID (which may be an auto-ID)
-        const dateKey = data.date || (data.completedAt||'').slice(0,10) || (data.paidAt||'').slice(0,10) || d.id.slice(0,10);
-        const occKey = `${dateKey}_${data.unit||'?'}`;
-        adminHistoryNights[occKey] = (adminHistoryNights[occKey] || 0) + data.nights;
-      }
-    });
+    histSnap.forEach(d => { adminCompletedKeys.add(d.id); });
     reRenderAdmin();
   });
 
@@ -2153,7 +2250,7 @@ const STATUS_CONFIG = {
   unavailable: { label: 'N/A (Unit E)',   bg: '#f0ece4', border: '#c8b89a', color: '#a08060' },
 };
 
-function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container, completedKeys = new Set(), stagedKeys = new Set(), historyNights = {}) {
+function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container, completedKeys = new Set(), stagedKeys = new Set()) {
   // backward compat: if checkoutSlots is actually claims object (old call signature), shift args
   if (checkoutSlots && !Array.isArray(checkoutSlots)) {
     completedKeys = container || new Set();
@@ -2168,23 +2265,22 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
   // Summary counts
   let totalCheckouts = 0, claimedCount = 0, doneCount = 0;
   let totalTbd = 0, tbdCovered = 0;
-  let bookedNext30 = 0, bookedPast30 = 0;
   const today = new Date(); today.setHours(0,0,0,0);
-  const past30Start = new Date(today); past30Start.setDate(today.getDate() - 30);
   const next30End   = new Date(today); next30End.setDate(today.getDate() + 30);
 
-  // Past 30d occupancy: sum actual nights from history records (most accurate source)
-  let past30NightsFromHistory = 0;
-  for (const [key, nights] of Object.entries(historyNights)) {
-    const d = new Date(key.slice(0, 10) + 'T12:00:00');
-    if (d >= past30Start && d < today) past30NightsFromHistory += (nights || 0);
-  }
+  // Occupancy = booked room-nights out of 4 units x 30 nights (Unit E counts as A + B).
+  // Next 30 from the live feeds; last 30 from the booking log plus stays still in the feeds.
+  const occToday = BookingLog.nyDayKey();
+  const occ = BookingLog.occupancy(
+    BookingLog.mergeStays(bookingLog.stays, feedStaysFromICals(_icalCache || {})),
+    occToday,
+    bookingLog.loaded ? (bookingLog.coverageFrom || occToday) : null
+  );
 
   // Confirmed checkout counts (from full schedule slots)
   let checkinOnlyTodayCount = 0;
   for (const { day, unitRows } of slots) {
     const isNext30 = day >= today && day < next30End;
-    const isPast30 = day >= past30Start && day < today;
     const isDayToday = sameDay(day, new Date());
     for (const { unit, status } of unitRows) {
       if (status === 'checkout' || status === 'both') {
@@ -2202,24 +2298,20 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
         const k = `${dayKey(day)}_${unit}`;
         if (stagedKeys.has(k)) doneCount++;
       }
-      // Occupancy: E counts as 2 (covers A+B); skip unavailable A/B when E active
-      const isBooked = status && status !== 'open' && status !== 'unavailable';
-      const nightCount = (unit === 'E') ? 2 : 1;
-      if (isBooked && unit !== 'E' && status !== 'unavailable') {
-        if (isNext30) bookedNext30++;
-        if (isPast30) bookedPast30++;
-      } else if (unit === 'E' && isBooked) {
-        if (isNext30) bookedNext30 += 2;
-        if (isPast30) bookedPast30 += 2;
-      }
     }
   }
 
-  const pctNext30 = Math.round(bookedNext30 / (4 * 30) * 100);
-  // Past occupancy: sum actual nights from history records (iCal has no past data)
-  const pctPast30 = past30NightsFromHistory > 0
-    ? Math.round(Math.min(past30NightsFromHistory, 4 * 30) / (4 * 30) * 100)
-    : (bookedPast30 > 0 ? Math.round(bookedPast30 / (4 * 30) * 100) : null);
+  const pctNext30 = occ.nextPct;
+  let pastOccHtml;
+  if (!bookingLog.loaded) {
+    pastOccHtml = `<strong>—</strong> · last 30d`;
+  } else if (occ.pastPct === null) {
+    pastOccHtml = `<strong>—</strong> · last 30d <span style="opacity:0.75;">(booking log started today)</span>`;
+  } else if (occ.pastDays < 30) {
+    pastOccHtml = `<strong>${occ.pastPct}%</strong> · last ${occ.pastDays} day${occ.pastDays === 1 ? '' : 's'} <span style="opacity:0.75;">(full 30 days from ${formatKeyShort(occ.fullFrom)})</span>`;
+  } else {
+    pastOccHtml = `<strong>${occ.pastPct}%</strong> · last 30d`;
+  }
 
   // TBD counts — next 30 days only
   for (const { day, tbd } of (checkoutSlots || [])) {
@@ -2269,7 +2361,7 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
   summary.innerHTML = `<div class="card-title">Summary</div>
     <div style="font-size:0.85rem;display:flex;gap:1rem;flex-wrap:wrap;">
       ${readyLine}
-      <span style="color:var(--muted);">📅 <strong>${icalLooksBlank ? '—' : pctNext30 + '%'}</strong> occupancy · next 30d &nbsp;|&nbsp; <strong>${pctPast30 !== null ? pctPast30 + '%' : '—'}</strong> · last 30d</span>
+      <span style="color:var(--muted);">📅 <strong>${icalLooksBlank ? '—' : pctNext30 + '%'}</strong> occupancy · next 30d &nbsp;|&nbsp; ${pastOccHtml}</span>
       <span style="color:var(--green);opacity:0.7;">✓ ${claimedCount}/${totalCheckouts} checkouts assigned · next 30 days</span>
       ${tbdLine}
       ${totalCheckouts - claimedCount > 0 ? `<span style="color:var(--accent);">○ ${totalCheckouts - claimedCount} confirmed uncovered</span>` : ''}
@@ -2609,7 +2701,7 @@ window._doRenderPreview = function _doRenderPreview() {
   // Admin preview always shows the full schedule (every day, every unit status)
   // so you can see quiet days, ongoing stays, open units — not just cleaning days.
   if (_previewFullSlots) {
-    renderAdminSchedule(_previewFullSlots, _previewSlots, _previewClaims, _previewTbdClaims, container, _previewCompletedKeys, new Set(), {});
+    renderAdminSchedule(_previewFullSlots, _previewSlots, _previewClaims, _previewTbdClaims, container, _previewCompletedKeys, new Set());
   } else {
     const fakeUser = { name: previewName, role: 'cleaner', accessLevel: access, scheduleDays: previewDays };
     const savedUser = currentUser;
