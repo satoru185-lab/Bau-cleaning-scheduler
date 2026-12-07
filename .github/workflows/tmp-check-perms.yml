@@ -17,8 +17,8 @@ jobs:
           echo "Project permissions granted:"
           curl -s -X POST -H "Authorization: Bearer $T" -H 'content-type: application/json' \
             "https://cloudresourcemanager.googleapis.com/v1/projects/$P:testIamPermissions" \
-            -d '{"permissions":["cloudfunctions.functions.create","cloudfunctions.functions.update","cloudscheduler.jobs.update","artifactregistry.repositories.list","iam.serviceAccounts.actAs"]}' | jq -c '.permissions // .'
+            -d '{"permissions":["cloudfunctions.functions.create","cloudfunctions.functions.update","cloudscheduler.jobs.update","artifactregistry.repositories.list","iam.serviceAccounts.actAs"]}' > r1.json; for x in functions.create functions.update jobs.update repositories.list serviceAccounts.actAs; do grep -q "$x" r1.json && echo "HAS $x" || echo "NO $x"; done; grep -o '"status": *"[A-Z_]*"' r1.json | tr -d '"' || true
           echo "actAs on appspot account:"
           curl -s -X POST -H "Authorization: Bearer $T" -H 'content-type: application/json' \
             "https://iam.googleapis.com/v1/projects/$P/serviceAccounts/$P@appspot.gserviceaccount.com:testIamPermissions" \
-            -d '{"permissions":["iam.serviceAccounts.actAs"]}' | jq -c '.permissions // .error.status // .'
+            -d '{"permissions":["iam.serviceAccounts.actAs"]}' > r2.json; grep -q actAs r2.json && echo 'HAS actAs-on-appspot' || echo 'NO actAs-on-appspot'; grep -o '"status": *"[A-Z_]*"' r2.json | tr -d '"' || true
