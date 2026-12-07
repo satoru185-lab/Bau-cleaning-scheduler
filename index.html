@@ -2708,6 +2708,9 @@ window._doRenderPreview = function _doRenderPreview() {
   } finally {
     currentUser = savedUser;
   }
+  if (!container.innerText.trim()) {
+    container.innerHTML = `<div style="font-size:0.8rem;color:var(--muted);padding:1rem 0;">Nothing to show. ${access === 'viewonly' ? 'A View Only cleaner only sees cleanings assigned to them.' : 'No cleanings in this window.'}</div>`;
+  }
 }
 
 window.renderPreviewSchedule = async function renderPreviewSchedule() {
