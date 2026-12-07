@@ -13,6 +13,15 @@ await page.waitForFunction(() => /occupancy · next 30d/.test(document.body.inne
 await page.click('#admin-tabs .tab:has-text("Preview")');
 await page.waitForFunction(() => document.getElementById('admin-preview-content').innerText.trim().length > 0, null, { timeout: 60000 });
 await page.waitForTimeout(3000);
+{ const v = await page.evaluate(() => document.getElementById('preview-access-select').value);
+  const t0 = await page.evaluate(() => document.getElementById('admin-preview-content').innerText);
+  console.log(`[on open] dropdown=${v} showsNames=${/✓ [A-Z][a-z]+/.test(t0)}`); }
+await page.reload(); await page.waitForFunction(() => /occupancy · next 30d/.test(document.body.innerText), null, { timeout: 90000 });
+await page.selectOption('#preview-access-select', 'basic');
+await page.reload(); await page.waitForFunction(() => /occupancy · next 30d/.test(document.body.innerText), null, { timeout: 90000 });
+await page.click('#admin-tabs .tab:has-text("Preview")');
+await page.waitForFunction(() => document.getElementById('admin-preview-content').innerText.trim().length > 0, null, { timeout: 60000 });
+console.log('[after picking Basic then reloading] dropdown=' + await page.evaluate(() => document.getElementById('preview-access-select').value));
 for (const level of ['full', 'standard', 'basic', 'viewonly']) {
   await page.selectOption('#preview-access-select', level);
   await page.waitForTimeout(800);

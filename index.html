@@ -673,11 +673,11 @@ body { padding-bottom: 5rem; }
       <div id="admin-preview" style="display:none;">
         <div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:1rem;flex-wrap:wrap;">
           <span style="font-size:0.78rem;color:var(--muted);">Viewing as: <span id="preview-cleaner-label" style="font-weight:600;color:var(--ink);"></span></span>
-          <select id="preview-access-select"
+          <select id="preview-access-select" autocomplete="off"
             style="font-family:'DM Mono',monospace;font-size:0.78rem;padding:0.3rem 0.6rem;border:1px solid var(--border);border-radius:4px;background:var(--paper);cursor:pointer;">
-            <option value="full">Full Access</option>
+            <option value="full" selected>Full Access</option>
             <option value="standard">Standard</option>
-            <option value="basic" selected>Basic</option>
+            <option value="basic">Basic</option>
             <option value="viewonly">View Only</option>
           </select>
           <span id="preview-access-desc" style="font-size:0.72rem;color:var(--muted);"></span>
