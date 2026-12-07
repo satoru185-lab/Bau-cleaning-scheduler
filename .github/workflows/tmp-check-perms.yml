@@ -1,0 +1,24 @@
+name: Temp check deploy permissions (read-only)
+on:
+  push:
+    branches: [tmp-check-deploy-perms]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Test IAM permissions (changes nothing)
+        env:
+          SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          printf '%s' "$SA" > "$RUNNER_TEMP/k.json"; trap 'rm -f "$RUNNER_TEMP/k.json"' EXIT
+          gcloud auth activate-service-account --key-file="$RUNNER_TEMP/k.json" >/dev/null 2>&1
+          T=$(gcloud auth print-access-token)
+          P=bau-guesthaus-cleaning
+          echo "Project permissions granted:"
+          curl -s -X POST -H "Authorization: Bearer $T" -H 'content-type: application/json' \
+            "https://cloudresourcemanager.googleapis.com/v1/projects/$P:testIamPermissions" \
+            -d '{"permissions":["cloudfunctions.functions.create","cloudfunctions.functions.update","cloudscheduler.jobs.update","artifactregistry.repositories.list","iam.serviceAccounts.actAs"]}' | jq -c '.permissions // .'
+          echo "actAs on appspot account:"
+          curl -s -X POST -H "Authorization: Bearer $T" -H 'content-type: application/json' \
+            "https://iam.googleapis.com/v1/projects/$P/serviceAccounts/$P@appspot.gserviceaccount.com:testIamPermissions" \
+            -d '{"permissions":["iam.serviceAccounts.actAs"]}' | jq -c '.permissions // .error.status // .'
