@@ -17,6 +17,7 @@ await page.waitForTimeout(3000);
   const t0 = await page.evaluate(() => document.getElementById('admin-preview-content').innerText);
   console.log(`[on open] dropdown=${v} showsNames=${/✓ [A-Z][a-z]+/.test(t0)}`); }
 await page.reload(); await page.waitForFunction(() => /occupancy · next 30d/.test(document.body.innerText), null, { timeout: 90000 });
+await page.click('#admin-tabs .tab:has-text("Preview")'); await page.waitForTimeout(1500);
 await page.selectOption('#preview-access-select', 'basic');
 await page.reload(); await page.waitForFunction(() => /occupancy · next 30d/.test(document.body.innerText), null, { timeout: 90000 });
 await page.click('#admin-tabs .tab:has-text("Preview")');
