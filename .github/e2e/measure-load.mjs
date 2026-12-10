@@ -52,6 +52,15 @@ for (const [label, url] of targets) {
       runs.push(['reopen hours later', await oneLoad(page, url, label)]);
       await page.evaluate(() => { const k = 'bauICal_v5'; const r = localStorage.getItem(k); if (r) { const o = JSON.parse(r); o.ts = Date.now() - 3 * 3600e3; localStorage.setItem(k, JSON.stringify(o)); } });
       runs.push(['reopen hours later (2)', await oneLoad(page, url, label)]);
+      // Units tab (checklists load on demand for the admin now)
+      const tU = Date.now();
+      await page.click('#admin-tabs .tab:has-text("Units")');
+      let units = 'FAILED';
+      try {
+        await page.waitForFunction(() => /rooms/.test((document.getElementById('unit-cards') || {}).innerText || ''), null, { timeout: 60000 });
+        units = `${((Date.now() - tU) / 1000).toFixed(1)} s: ` + (await page.evaluate(() => document.getElementById('unit-cards').innerText.replace(/\s*›\s*/g, ' | ').replace(/\n/g, ' ')));
+      } catch (e) {}
+      runs.push(['units tab', { first: null, err: units, occ: '', asg: '', checkoutRows: '' }]);
       for (const [name, r] of runs) {
         const line = `${label.padEnd(5)} ${tz.padEnd(17)} ${pname.padEnd(7)} ${name.padEnd(24)} schedule shown in ${r.first == null ? 'FAILED ' + r.err : (r.first / 1000).toFixed(1) + ' s'} | ${r.occ} | ${r.asg} | checkout labels ${r.checkoutRows}`;
         console.log(line); summary.push(line);
@@ -60,6 +69,30 @@ for (const [label, url] of targets) {
       await ctx.close();
     }
   }
+}
+// Cleaner view (unchanged path): make sure it still loads and shows the same thing
+for (const [label, url] of targets) {
+  const ctx = await browser.newContext({ timezoneId: 'America/New_York', viewport: { width: 390, height: 844 } });
+  await ctx.addInitScript(() => { localStorage.setItem('savedUser', JSON.stringify({ name: 'Zz Test', role: 'cleaner', accessLevel: 'full', scheduleDays: 30 })); });
+  await ctx.route(/firestore\.googleapis\.com\/.*\/Write\//, r => r.abort());
+  await ctx.route(/ntfy\.sh/, r => r.abort());
+  const page = await ctx.newPage();
+  const errors = []; page.on('pageerror', e => errors.push(e.message));
+  const t0 = Date.now();
+  await page.goto(url + '?v=' + Date.now());
+  let res = '';
+  try {
+    await page.waitForFunction(() => { const l = document.getElementById('schedule-loading'); return l && l.style.display === 'none'; }, null, { timeout: 120000 });
+    await page.waitForTimeout(4000);
+    const sched = await page.evaluate(() => (document.getElementById('schedule-container').innerText.match(/Unit [A-F]/g) || []).length);
+    await page.evaluate(() => window.switchTab && window.switchTab('units'));
+    await page.waitForTimeout(1000);
+    const unitsTxt = await page.evaluate(() => ((document.getElementById('units-tab-list') || {}).innerText || '').replace(/\s*›\s*/g, ' | ').replace(/\n/g, ' '));
+    res = `schedule in ${((Date.now() - t0) / 1000).toFixed(1)} s (incl. 5 s wait), unit mentions ${sched}; units tab: ${unitsTxt.slice(0, 300)}`;
+  } catch (e) { res = 'FAILED ' + e.message.split('\n')[0]; }
+  const l = `${label} CLEANER ${res}${errors.length ? ' errors: ' + errors.join(' | ') : ''}`;
+  console.log(l); summary.push(l);
+  await ctx.close();
 }
 await browser.close();
 console.log('\n===== SUMMARY =====\n' + summary.join('\n'));

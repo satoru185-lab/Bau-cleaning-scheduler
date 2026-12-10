@@ -942,6 +942,17 @@ let _coreReady = null;
 // Ready once the unit checklists (with their room and cover photos, a few MB) are loaded.
 let _checklistsReady = null;
 let _checklistsLoaded = false;
+let _firebaseInit = null;
+// Starts loading the checklists the first time something needs them
+function ensureChecklists() {
+  if (!_checklistsReady) {
+    _checklistsReady = (_firebaseInit || Promise.resolve())
+      .then(() => loadChecklistsFromFirestore())
+      .then(() => { _checklistsLoaded = true; })
+      .catch(e => { _checklistsReady = null; throw e; }); // allow a retry later
+  }
+  return _checklistsReady;
+}
 
 async function bootApp() {
   // Show login (or auto-login from cache) IMMEDIATELY — no waiting for Firebase
@@ -956,16 +967,16 @@ async function bootApp() {
 
   // Start loading Firebase + data in background — MUST be assigned before showApp() is called
   const _initPromise = initFirebase(FIREBASE_CONFIG);
-  _checklistsReady = _initPromise
-    .then(() => loadChecklistsFromFirestore())
-    .then(() => { _checklistsLoaded = true; });
+  _firebaseInit = _initPromise;
   _coreReady = _initPromise.then(() => loadCheckinTimes());
   _coreReady.catch(() => {});
-  _checklistsReady.catch(() => {});
+  // Admin: the checklists (and their photos) load only when needed, so their few MB
+  // don't compete with the schedule. Cleaners need them on their first screen.
+  const adminStart = restoredUser && restoredUser.role === 'admin';
   _firebaseReady = (async () => {
     try {
       await _initPromise;
-      await Promise.all([_checklistsReady, _coreReady]);
+      await Promise.all([adminStart ? null : ensureChecklists(), _coreReady]);
 
       // If we auto-logged in, now refresh cleaner profile from Firestore
       if (restoredUser && restoredUser.role === 'cleaner') {
@@ -1010,7 +1021,7 @@ window.login = async function() {
   if (!name || !pin) { statusEl.textContent = t('nameAndPin'); statusEl.className='status error'; return; }
 
   // Wait for Firebase to finish initialising (usually already done by the time user types)
-  if (_firebaseReady) await _firebaseReady;
+  if (_coreReady) await _coreReady;
 
   // Cleaner check first — a cleaner record always wins, even if PIN matches admin
   const { doc, getDoc } = window._fb;
@@ -1077,7 +1088,8 @@ function showApp() {
     document.getElementById('cleaner-view').style.display = 'block';
     document.getElementById('admin-view').style.display = 'none';
     switchTab('home');
-    afterReady(() => {
+    afterReady(async () => {
+      await ensureChecklists();
       loadCleanerSchedule();
       loadMyHistory();
       // Restore in-progress checklist if cleaner closed app mid-clean
@@ -2275,6 +2287,9 @@ async function loadAdminSchedule() {
     reRenderAdmin();
   };
 
+  // Checklists (with photos) for the Units and Preview tabs: load quietly after the schedule is up
+  const prefetchChecklists = () => setTimeout(() => { ensureChecklists().catch(() => {}); }, 3000);
+
   if (showingSavedCopy) {
     // Fetch the fresh calendar now and redraw with it
     (async () => {
@@ -2289,9 +2304,10 @@ async function loadAdminSchedule() {
       }
       reRenderAdmin();
       await refreshPastOccupancy();
+      prefetchChecklists();
     })();
   } else {
-    refreshPastOccupancy();
+    refreshPastOccupancy().then(prefetchChecklists);
   }
 
   onSnapshot(collection(db, 'cleaners'), snap => {
@@ -2848,9 +2864,9 @@ window.renderPreviewSchedule = async function renderPreviewSchedule() {
 // ── Admin — Units management ───────────────────────────────
 function renderUnitCards() {
   const wrap = document.getElementById('unit-cards');
-  if (!_checklistsLoaded && _checklistsReady) {
+  if (!_checklistsLoaded) {
     wrap.innerHTML = '<div class="loading"><span class="spinner"></span>Loading...</div>';
-    _checklistsReady.then(() => renderUnitCards()).catch(() => { wrap.innerHTML = '<div style="color:var(--muted);font-size:0.8rem;">Checklists could not load. Reload to try again.</div>'; });
+    ensureChecklists().then(() => renderUnitCards()).catch(() => { wrap.innerHTML = '<div style="color:var(--muted);font-size:0.8rem;">Checklists could not load. Reload to try again.</div>'; });
     return;
   }
   wrap.innerHTML = '';
@@ -3086,10 +3102,10 @@ window.removeRoomPhoto = function(unit, roomIdx, photoIdx) {
   renderUnitDetail(unit);
 };
 
-async function saveChecklistToFirestore(unit) {
-  if (!_checklistsLoaded && _checklistsReady) {
+async function saveChecklistToFirestore(unit, fromLoader = false) {
+  if (!_checklistsLoaded && !fromLoader) {
     // Never save the built-in defaults over the real checklists
-    try { await _checklistsReady; } catch(e) { return; }
+    try { await ensureChecklists(); } catch(e) { return; }
   }
   const { doc, setDoc } = window._fb;
   // Save checklist structure (names + items only, no photos) + coverPhoto URL
@@ -3145,7 +3161,7 @@ async function loadChecklistsFromFirestore() {
     }
   });
   // Save back any units that got the new room injected
-  await Promise.all(unitsNeedingSave.map(u => saveChecklistToFirestore(u)));
+  await Promise.all(unitsNeedingSave.map(u => saveChecklistToFirestore(u, true)));
 }
 
 // Compress image to base64 JPEG under maxBytes (actual stored size)
@@ -4089,9 +4105,9 @@ function loadSavedClState() {
 let _completedCleans = [];
 
 window.openChecklist = function(unit, date, nights, guests, checklistUnit) {
-  if (!_checklistsLoaded && _checklistsReady) {
+  if (!_checklistsLoaded) {
     // Checklists still loading (admin can reach this from Preview): open once they're in
-    _checklistsReady.then(() => window.openChecklist(unit, date, nights, guests, checklistUnit)).catch(() => {});
+    ensureChecklists().then(() => window.openChecklist(unit, date, nights, guests, checklistUnit)).catch(() => {});
     return;
   }
   const clUnit = checklistUnit || unit; // use E checklist when it's a combined booking
