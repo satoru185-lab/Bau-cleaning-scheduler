@@ -187,6 +187,14 @@ async function runAutoAssignCore(icals) {
     if (eStatus === 'checkout' || eStatus === 'both') {
       checkoutDays.push({ day, unit: 'E' });
     }
+    // Unit E checkout only: the app shows Units A and B as their own cleaning slots
+    // (claims 'YYYY-MM-DD_A' and '_B'), so they count as checkouts here too. Without this,
+    // the stale-claim remover below deleted A/B claims on every Unit E checkout day.
+    if (eStatus === 'checkout') {
+      for (const u of ['A', 'B']) {
+        if (!checkoutDays.some(c => sameDay(c.day, day) && c.unit === u)) checkoutDays.push({ day, unit: u });
+      }
+    }
   }
 
   // Expire stale TBD claims after 10 PM ET
@@ -228,8 +236,10 @@ async function runAutoAssignCore(icals) {
     // Also skip if it's a manual admin assign (non-autoAssigned claims might be intentional)
     // We only auto-remove if the claim was auto-assigned or if it's genuinely not a checkout
     const cleanerName = data.cleaner || 'Unknown';
+    // claimDate is midnight of the claim's day in the server's clock (UTC), so read it back in UTC
+    // (reading it in New York time showed the day before)
     const dateLabel = claimDate.toLocaleDateString('en-US', {
-      weekday: 'short', month: 'short', day: 'numeric', timeZone: 'America/New_York'
+      weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC'
     });
     console.log(`Removing stale claim: ${cleanerName} -> Unit ${unit} on ${dateLabel} (no longer a checkout)`);
     await db.collection('claims').doc(claimDoc.id).delete();

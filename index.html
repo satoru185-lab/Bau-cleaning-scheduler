@@ -2000,7 +2000,7 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
       slotsDiv.appendChild(slotEl);
     }
     // Keep units in order (A, B, C, E, F) when every unit is listed
-    if (offRows.length) {
+    if (allUnitsByDay) {
       const order = el => (el.dataset.unit || (el.querySelector('.slot-unit')?.textContent || '').replace(/^Unit\s*/, '').trim().charAt(0));
       [...slotsDiv.children].sort((a, b) => order(a).localeCompare(order(b))).forEach(el => slotsDiv.appendChild(el));
     }
