@@ -7,6 +7,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Bau Cleaning">
 <title>Bau Guesthaus — Cleaning Scheduler</title>
+<!-- Start downloading the Firebase SDK right away, while the page is still loading -->
+<link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.7.0/firebase-app.js" crossorigin>
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.7.0/firebase-firestore.js" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Fraunces:ital,wght@0,300;0,600;1,300&display=swap" rel="stylesheet">
 <style>
 :root {
@@ -915,9 +919,12 @@ function applyLang() {
 }
 
 async function initFirebase(config) {
-  const { initializeApp } = await import('https://www.gstatic.com/firebasejs/10.7.0/firebase-app.js');
-  const { getFirestore, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, collection, onSnapshot, query, where, orderBy, limit, addDoc }
-    = await import('https://www.gstatic.com/firebasejs/10.7.0/firebase-firestore.js');
+  // Both SDK files load in parallel (they used to load one after the other)
+  const [{ initializeApp }, { getFirestore, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, collection, onSnapshot, query, where, orderBy, limit, addDoc }]
+    = await Promise.all([
+      import('https://www.gstatic.com/firebasejs/10.7.0/firebase-app.js'),
+      import('https://www.gstatic.com/firebasejs/10.7.0/firebase-firestore.js'),
+    ]);
 
   const app = initializeApp(config);
   db = getFirestore(app);
@@ -930,6 +937,11 @@ async function initFirebase(config) {
 // Promise that resolves once Firebase + checklists + checkin times are ready.
 // showApp() awaits this before doing any Firestore calls.
 let _firebaseReady = null;
+// Ready once Firebase is up and check-in times/guest counts are loaded: enough to show the schedule.
+let _coreReady = null;
+// Ready once the unit checklists (with their room and cover photos, a few MB) are loaded.
+let _checklistsReady = null;
+let _checklistsLoaded = false;
 
 async function bootApp() {
   // Show login (or auto-login from cache) IMMEDIATELY — no waiting for Firebase
@@ -943,10 +955,17 @@ async function bootApp() {
   } catch(e) {}
 
   // Start loading Firebase + data in background — MUST be assigned before showApp() is called
+  const _initPromise = initFirebase(FIREBASE_CONFIG);
+  _checklistsReady = _initPromise
+    .then(() => loadChecklistsFromFirestore())
+    .then(() => { _checklistsLoaded = true; });
+  _coreReady = _initPromise.then(() => loadCheckinTimes());
+  _coreReady.catch(() => {});
+  _checklistsReady.catch(() => {});
   _firebaseReady = (async () => {
     try {
-      await initFirebase(FIREBASE_CONFIG);
-      await Promise.all([loadChecklistsFromFirestore(), loadCheckinTimes()]);
+      await _initPromise;
+      await Promise.all([_checklistsReady, _coreReady]);
 
       // If we auto-logged in, now refresh cleaner profile from Firestore
       if (restoredUser && restoredUser.role === 'cleaner') {
@@ -1044,13 +1063,16 @@ function showApp() {
   // Wait for Firebase to be ready before loading any data
   const afterReady = fn => _firebaseReady ? _firebaseReady.then(fn).catch(() => {}) : fn();
 
+  // Admin schedule only needs Firebase + check-in times, not the checklists and their photos
+  const afterCore = fn => _coreReady ? _coreReady.then(fn).catch(() => {}) : afterReady(fn);
+
   if (currentUser.role === 'admin') {
     document.getElementById('cleaner-view').style.display = 'none';
     document.getElementById('admin-view').style.display = 'block';
     // Default to Schedule tab on login
     document.getElementById('admin-activity').style.display = 'none';
     document.getElementById('admin-overview').style.display = 'block';
-    afterReady(() => { loadAdminSchedule(); }); // activity + cleaners load lazily on tab switch
+    afterCore(() => { loadAdminSchedule(); }); // activity + cleaners load lazily on tab switch
   } else {
     document.getElementById('cleaner-view').style.display = 'block';
     document.getElementById('admin-view').style.display = 'none';
@@ -1394,13 +1416,14 @@ function _reviveICals(data) {
   return out;
 }
 
-function _loadICalsFromStorage(ignoreExpiry = false) {
+function _loadICalsFromStorage(ignoreExpiry = false, maxAgeMs = Infinity) {
   try {
     ICAL_OLD_KEYS.forEach(k => localStorage.removeItem(k)); // old formats can't be read safely
     const raw = localStorage.getItem(ICAL_CACHE_KEY);
     if (!raw) return null;
     const { ts, data } = JSON.parse(raw);
     if (!ignoreExpiry && Date.now() - ts > ICAL_CACHE_TTL) return null; // expired
+    if (Date.now() - ts > maxAgeMs) return null;
     return _reviveICals(data);
   } catch(e) { return null; }
 }
@@ -1444,12 +1467,13 @@ async function _readFirestoreICals() {
   return found;
 }
 
-async function fetchAllICals() {
-  if (_icalCache) return _icalCache;
+async function fetchAllICals(force = false) {
+  // force: skip the copies already in memory / saved on this phone and load fresh
+  if (_icalCache && !force) return _icalCache;
   // Several parts of the page ask at once (admin loads two views in parallel) — share one load
   if (_icalInflight) return _icalInflight;
 
-  const cached = _loadICalsFromStorage();
+  const cached = force ? null : _loadICalsFromStorage();
   if (cached) {
     _icalErrors = {};
     _icalFreshUnits = UNITS.slice(); // this copy is only saved when every unit was fresh
@@ -1590,18 +1614,42 @@ async function getCheckoutSlots() {
     result.push({ day, checkouts, tbd });
   }
 
-  // Auto-assign: for any real checkout slot that has a TBD pre-claim but no claim yet,
-  // automatically write the claim for the pre-claimer
+  // Auto-assign runs in the background so it never holds up the schedule
+  // (the claims listeners redraw the page when it writes a claim).
+  autoAssignWaitlist(result);
+
+  return result;
+}
+
+// Auto-assign: for any real checkout slot that has a TBD pre-claim but no claim yet,
+// automatically write the claim for the pre-claimer.
+// Reads all claims and waitlist claims in two reads (it used to read two documents
+// per checkout, one checkout after another, which held up the schedule for seconds).
+let _autoAssignRunning = null;
+function autoAssignWaitlist(result) {
+  if (_autoAssignRunning) return _autoAssignRunning; // one run at a time, so nobody gets assigned twice
+  _autoAssignRunning = (async () => {
   try {
-    const { doc, getDoc, setDoc, deleteDoc } = window._fb;
+    const { doc, getDoc, getDocs, setDoc, deleteDoc, collection } = window._fb;
+    const [claimsSnap, tbdsSnap] = await Promise.all([
+      getDocs(collection(db, 'claims')),
+      getDocs(collection(db, 'tbd_claims')),
+    ]);
+    const claimIds = new Set();
+    claimsSnap.forEach(d => claimIds.add(d.id));
+    const tbdById = {};
+    tbdsSnap.forEach(d => { tbdById[d.id] = d.data(); });
     for (const { day, checkouts } of result) {
       for (const { unit } of checkouts) {
         const key = slotKey(day, unit);
-        const [claimSnap, tbdSnap] = await Promise.all([
-          getDoc(doc(db, 'claims', key)),
-          getDoc(doc(db, 'tbd_claims', key))
-        ]);
-        if (!claimSnap.exists() && tbdSnap.exists()) {
+        if (!claimIds.has(key) && tbdById[key]) {
+          // Re-check this one slot right before writing, in case someone claimed it meanwhile
+          const [claimSnap, tbdSnap] = await Promise.all([
+            getDoc(doc(db, 'claims', key)),
+            getDoc(doc(db, 'tbd_claims', key))
+          ]);
+          if (claimSnap.exists() || !tbdSnap.exists()) continue;
+          claimIds.add(key);
           const cleanerName = tbdSnap.data().cleaner;
           const dateLabel = new Date(dayKey(day) + 'T12:00:00').toLocaleDateString('en-US', { weekday:'short', month:'short', day:'numeric' });
           // Log the new booking itself
@@ -1650,8 +1698,9 @@ async function getCheckoutSlots() {
       }
     }
   } catch(e) { console.warn('Auto-assign check failed:', e); }
-
-  return result;
+  finally { _autoAssignRunning = null; }
+  })();
+  return _autoAssignRunning;
 }
 
 // Full schedule for admin — all units, all statuses
@@ -2173,9 +2222,25 @@ window.unclaim = async function(key) {
 let adminSlots = [], adminCleanerNames = [];
 let adminFullSlots = [];
 
+const ICAL_SHOW_OLD_MAX_AGE = 3 * 24 * 60 * 60 * 1000; // show a saved copy up to 3 days old while the fresh one loads
+
 async function loadAdminSchedule() {
   const container = document.getElementById('admin-schedule');
   const loading = document.getElementById('admin-loading');
+
+  // Show the schedule right away from this phone's last saved calendar copy (if any),
+  // then load the fresh calendar in the background and redraw. Before, the page sat on
+  // "Loading..." until the fresh calendar arrived.
+  let showingSavedCopy = false;
+  if (!_icalCache && !_loadICalsFromStorage()) {
+    const saved = _loadICalsFromStorage(true, ICAL_SHOW_OLD_MAX_AGE);
+    if (saved) {
+      _icalCache = saved;
+      _icalErrors = {};
+      _icalFreshUnits = []; // not fresh: never used to update the booking log
+      showingSavedCopy = true;
+    }
+  }
 
   // Load both views in parallel
   const [full, checkout] = await Promise.all([getFullSchedule(60, 30), getCheckoutSlots()]);
@@ -2203,12 +2268,31 @@ async function loadAdminSchedule() {
   container.addEventListener('rerender', reRenderAdmin);
 
   // Past occupancy comes from the booking log (wait for this page's own log update first)
-  (async () => {
+  const refreshPastOccupancy = async () => {
     // (but never wait long: a write that can't reach Firestore would otherwise hold it up forever)
     if (_bookingSyncPromise) await Promise.race([_bookingSyncPromise, new Promise(r => setTimeout(r, 8000))]);
     await loadBookingLog();
     reRenderAdmin();
-  })();
+  };
+
+  if (showingSavedCopy) {
+    // Fetch the fresh calendar now and redraw with it
+    (async () => {
+      try {
+        await fetchAllICals(true); // keeps showing the saved copy until the fresh one is in
+        const [freshFull, freshCheckout] = await Promise.all([getFullSchedule(60, 30), getCheckoutSlots()]);
+        adminFullSlots = freshFull;
+        adminSlots = freshCheckout;
+        console.log('Admin schedule refreshed with the latest calendar');
+      } catch(e) {
+        console.warn('Calendar refresh failed, still showing the saved copy:', e.message);
+      }
+      reRenderAdmin();
+      await refreshPastOccupancy();
+    })();
+  } else {
+    refreshPastOccupancy();
+  }
 
   onSnapshot(collection(db, 'cleaners'), snap => {
     adminCleanerNames = [];
@@ -2764,6 +2848,11 @@ window.renderPreviewSchedule = async function renderPreviewSchedule() {
 // ── Admin — Units management ───────────────────────────────
 function renderUnitCards() {
   const wrap = document.getElementById('unit-cards');
+  if (!_checklistsLoaded && _checklistsReady) {
+    wrap.innerHTML = '<div class="loading"><span class="spinner"></span>Loading...</div>';
+    _checklistsReady.then(() => renderUnitCards()).catch(() => { wrap.innerHTML = '<div style="color:var(--muted);font-size:0.8rem;">Checklists could not load. Reload to try again.</div>'; });
+    return;
+  }
   wrap.innerHTML = '';
   for (const unit of UNITS) {
     const rooms = (UNIT_CHECKLISTS[unit] || {rooms:[]}).rooms;
@@ -2998,6 +3087,10 @@ window.removeRoomPhoto = function(unit, roomIdx, photoIdx) {
 };
 
 async function saveChecklistToFirestore(unit) {
+  if (!_checklistsLoaded && _checklistsReady) {
+    // Never save the built-in defaults over the real checklists
+    try { await _checklistsReady; } catch(e) { return; }
+  }
   const { doc, setDoc } = window._fb;
   // Save checklist structure (names + items only, no photos) + coverPhoto URL
   const data = { rooms: UNIT_CHECKLISTS[unit].rooms.map(r => ({
@@ -3996,6 +4089,11 @@ function loadSavedClState() {
 let _completedCleans = [];
 
 window.openChecklist = function(unit, date, nights, guests, checklistUnit) {
+  if (!_checklistsLoaded && _checklistsReady) {
+    // Checklists still loading (admin can reach this from Preview): open once they're in
+    _checklistsReady.then(() => window.openChecklist(unit, date, nights, guests, checklistUnit)).catch(() => {});
+    return;
+  }
   const clUnit = checklistUnit || unit; // use E checklist when it's a combined booking
   clState = { unit, date, nights: parseInt(nights)||0, guests: parseInt(guests)||0, roomIndex: 0, checked: {}, guestRating: 0, startedAt: new Date().toISOString(), checklistUnit: clUnit };
   saveClState();

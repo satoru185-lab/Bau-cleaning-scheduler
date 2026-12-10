@@ -1,0 +1,12 @@
+name: Temporary measure schedule load time
+on:
+  push:
+    branches: [faster-schedule-load]
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm i --no-save playwright http-server@14 && npx playwright install --with-deps chromium
+      - run: (npx http-server -p 8080 -c-1 -s . &) && sleep 3
+      - run: node .github/e2e/measure-load.mjs old=http://localhost:8080/old/index.html new=http://localhost:8080/index.html
