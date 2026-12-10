@@ -161,6 +161,15 @@ h1 span { font-style: italic; color: var(--accent); }
   border-color: #f0c040;
   border-style: dashed;
 }
+.slot.slot-off {
+  flex-direction: row;
+  align-items: center;
+  background: #f2f2f2;
+  border-color: #c0c0c0;
+  color: #888888;
+}
+.slot.slot-off .slot-unit { color: #888888; }
+.slot.slot-off.slot-quiet { background: var(--paper); border-color: var(--border); }
 .slot-unit { font-weight: 500; min-width: 2rem; }
 .slot-label { flex: 1; padding: 0 0.75rem; color: var(--muted); font-size: 0.75rem; }
 .slot-claimer { font-size: 0.75rem; color: var(--green); }
@@ -1830,7 +1839,7 @@ async function loadCleanerSchedule() {
   });
 }
 
-function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKeys = new Set()) {
+function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKeys = new Set(), allUnitsByDay = null) {
   container.innerHTML = '';
   const access = (currentUser && currentUser.accessLevel) || 'basic';
   // viewonly: assigned slots only, no claiming · basic: open+mine+TBD · standard: all+"Taken" · full: all+names
@@ -1863,7 +1872,14 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
     })();
     const visibleTbd = (!isPastDay && !isPastTbdCutoff && seeTbd) ? (tbd || []) : [];
 
-    if (visibleSlots.length === 0 && visibleTbd.length === 0) continue;
+    // Preview, Full Access: every unit that has no cleaning slot this day, shown grayed out
+    // (Occupied, N/A (Unit E), Check-in or Open), so the whole day is visible at a glance.
+    const shownUnits = new Set([...visibleSlots.map(s => s.unit), ...visibleTbd.map(s => s.unit)]);
+    const offRows = (allUnitsByDay && !isPastDay)
+      ? (allUnitsByDay[dayKey(day)] || []).filter(r => !shownUnits.has(r.unit))
+      : [];
+
+    if (visibleSlots.length === 0 && visibleTbd.length === 0 && offRows.length === 0) continue;
     const block = document.createElement('div');
     block.className = 'day-block';
     if (isPastDay) block.style.opacity = '0.65';
@@ -1970,6 +1986,23 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
           ${tbdRight}`;
       }
       slotsDiv.appendChild(slotEl);
+    }
+
+    // Grayed-out units (no cleaning possible): occupied, part of Unit E, check-in only, or open
+    for (const { unit, status, combined } of offRows) {
+      const cfg = STATUS_CONFIG[status] || STATUS_CONFIG.open;
+      const slotEl = document.createElement('div');
+      const quiet = status === 'open' || status === 'checkin';
+      slotEl.className = `slot slot-off${quiet ? ' slot-quiet' : ''}`;
+      slotEl.dataset.unit = unit;
+      slotEl.innerHTML = `<span class="slot-unit">Unit ${unit}${combined ? ' <span style="font-size:0.65rem;opacity:0.7;">(A+B)</span>' : ''}</span>
+        <span class="slot-label" style="color:#888888;">${cfg.label}</span>`;
+      slotsDiv.appendChild(slotEl);
+    }
+    // Keep units in order (A, B, C, E, F) when every unit is listed
+    if (allUnitsByDay) {
+      const order = el => (el.dataset.unit || (el.querySelector('.slot-unit')?.textContent || '').replace(/^Unit\s*/, '').trim().charAt(0));
+      [...slotsDiv.children].sort((a, b) => order(a).localeCompare(order(b))).forEach(el => slotsDiv.appendChild(el));
     }
 
     block.appendChild(slotsDiv);
@@ -2188,6 +2221,9 @@ window.cancelTbdClaim = async function(tbdKey) {
 };
 
 window.claimSlot = async function(key, date, unit) {
+  // Only cleaners claim. Admin assigns from the Schedule tab (adminAssign), and the
+  // Preview tab is look-only; a stray tap there used to write a claim as Satoru.
+  if (!currentUser || currentUser.role === 'admin') return;
   const { doc, setDoc, getDoc, deleteDoc } = window._fb;
   // Check if someone pre-claimed this TBD slot — if so, auto-assign to them instead
   const tbdSnap = await getDoc(doc(db, 'tbd_claims', key));
@@ -2634,6 +2670,12 @@ window.adminAssign = async function(key, date, unit, cleanerName) {
     checkinTime
   });
   const dateLabel = new Date(date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  const adminName = (currentUser && currentUser.name) || 'Admin';
+  if (previous && previous !== cleanerName) {
+    notifySatoru(`📋 Unit ${unit} reassigned`, `${adminName} reassigned Unit ${unit} on ${dateLabel} from ${previous} to ${cleanerName}`, 'clipboard');
+  } else if (previous !== cleanerName) {
+    notifySatoru(`📋 Unit ${unit} assigned`, `${adminName} assigned Unit ${unit} on ${dateLabel} to ${cleanerName}`, 'clipboard');
+  }
   if (previous && previous !== cleanerName) {
     logActivity('admin_reassign', `Reassigned Unit ${unit} · ${dateLabel} — ${previous} → ${cleanerName}`, { unit, date, previous, cleaner: cleanerName });
   } else {
@@ -2785,6 +2827,7 @@ let _previewTbdClaims = {};
 let _previewSlots = null;      // checkout slots for the cleaner view
 let _previewListenersStarted = false;
 let _previewCompletedKeys = new Set();
+let _previewAllUnits = null;   // dayKey -> unitRows (every unit and its status), for Full Access
 
 window._doRenderPreview = function _doRenderPreview() {
   const container = document.getElementById('admin-preview-content');
@@ -2804,10 +2847,19 @@ window._doRenderPreview = function _doRenderPreview() {
   const savedUser = currentUser;
   currentUser = fakeUser;
   try {
-    renderCleanerSchedule(_previewSlots, _previewClaims, _previewTbdClaims, container, _previewCompletedKeys);
+    renderCleanerSchedule(_previewSlots, _previewClaims, _previewTbdClaims, container, _previewCompletedKeys,
+      access === 'full' ? _previewAllUnits : null);
   } finally {
     currentUser = savedUser;
   }
+  // Preview is look-only: its buttons would otherwise act as the admin
+  container.querySelectorAll('button').forEach(b => {
+    b.disabled = true;
+    b.removeAttribute('onclick');
+    b.style.opacity = '0.55';
+    b.style.cursor = 'default';
+    b.title = 'Preview only';
+  });
   if (!container.innerText.trim()) {
     container.innerHTML = `<div style="font-size:0.8rem;color:var(--muted);padding:1rem 0;">Nothing to show. ${access === 'viewonly' ? 'A View Only cleaner only sees cleanings assigned to them.' : 'No cleanings in this window.'}</div>`;
   }
@@ -2830,7 +2882,16 @@ window.renderPreviewSchedule = async function renderPreviewSchedule() {
   const savedUser = currentUser;
   currentUser = { ...currentUser, scheduleDays: window._previewScheduleDays || 60 };
   try {
-    _previewSlots = await getCheckoutSlots();
+    const [slots, full] = await Promise.all([
+      getCheckoutSlots(),
+      getFullSchedule(window._previewScheduleDays || 60, 0).catch(() => null),
+    ]);
+    _previewSlots = slots;
+    _previewAllUnits = null;
+    if (full) {
+      _previewAllUnits = {};
+      for (const { day, unitRows } of full) _previewAllUnits[dayKey(day)] = unitRows;
+    }
   } finally {
     currentUser = savedUser;
   }
