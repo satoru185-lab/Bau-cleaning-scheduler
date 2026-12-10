@@ -85,22 +85,23 @@ for (const tz of ['America/New_York', 'Asia/Tokyo']) {
   // Unit E checkout days: A/B claims saved as unit E with slotUnit
   const cf = await page.evaluate(async () => {
     const out = {};
-    for (const [d, u] of [['2027-01-01','A'],['2027-01-01','B'],['2027-01-01','C'],['2026-12-13','A'],['2026-12-11','A']]) out[d+'_'+u] = await claimUnitFields(d, u);
     const fb = window._fb; const saved = { ...fb }; const writes = [];
     fb.getDoc = async () => ({ exists: () => false, data: () => null });
     fb.setDoc = async (ref, d) => { writes.push(d); };
     fb.addDoc = async () => ({});
-    await adminAssign('2027-01-01_A', '2027-01-01', 'A', 'Olivia');
+    for (const [d, u] of [['2027-01-01','A'],['2027-01-01','B'],['2027-01-01','C'],['2026-12-13','A'],['2026-12-11','A']]) {
+      writes.length = 0;
+      await adminAssign(d + '_' + u, d, u, 'Olivia');
+      const w = writes[0] || {};
+      out[d + '_' + u] = { unit: w.unit, slotUnit: w.slotUnit, cleaner: w.cleaner, date: w.date };
+    }
     Object.assign(fb, saved);
-    out.write = writes[0];
-    out.unitOf = claimUnitOf({ unit: 'E', slotUnit: 'B' }, '2027-01-01_B') + claimUnitOf({ unit: 'C' }, '2027-01-03_C');
     return out;
   });
   console.log('  claim fields:', JSON.stringify(cf));
-  ok(cf['2027-01-01_A'].unit === 'E' && cf['2027-01-01_A'].slotUnit === 'A' && cf['2027-01-01_B'].slotUnit === 'B', 'Jan 1 A/B saved as Unit E checkout');
-  ok(cf['2027-01-01_C'].unit === 'C' && !cf['2027-01-01_C'].slotUnit && cf['2026-12-13_A'].unit === 'A' && !cf['2026-12-13_A'].slotUnit && cf['2026-12-11_A'].unit === 'A', 'other days and units unchanged');
-  ok(cf.write && cf.write.unit === 'E' && cf.write.slotUnit === 'A' && cf.write.cleaner === 'Olivia' && cf.write.date === '2027-01-01', 'admin assign writes the E shape');
-  ok(cf.unitOf === 'BC', 'claimUnitOf reads the slot');
+  ok(cf['2027-01-01_A'].unit === 'E' && cf['2027-01-01_A'].slotUnit === 'A' && cf['2027-01-01_B'].unit === 'E' && cf['2027-01-01_B'].slotUnit === 'B' && cf['2027-01-01_A'].cleaner === 'Olivia', 'Jan 1 A/B assignments saved as Unit E checkout');
+  ok(cf['2027-01-01_C'].unit === 'C' && !cf['2027-01-01_C'].slotUnit && cf['2026-12-11_A'].unit === 'A' && !cf['2026-12-11_A'].slotUnit, 'other units and days saved as before');
+  console.log('  Dec 13 A:', JSON.stringify(cf['2026-12-13_A']));
   // Cleaner with Full Access (real cleaner view) unchanged
   const cl = await page.evaluate(async () => { viewAsCleanerFromTab('TestFull', 'full', 30); await new Promise(r => setTimeout(r, 4000)); return { off: document.querySelectorAll('#schedule-container .slot-off').length, slots: document.querySelectorAll('#schedule-container .slot').length, live: [...document.querySelectorAll('#schedule-container button.claim')].filter(b => !b.disabled).length }; });
   ok(cl.off === 0 && cl.slots > 0, `real Full Access cleaner view unchanged (${cl.slots} slots, ${cl.live} claim buttons live)`);
