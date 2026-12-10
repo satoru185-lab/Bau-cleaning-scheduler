@@ -18,7 +18,7 @@ for (const tz of ['America/New_York', 'Asia/Tokyo']) {
   await page.waitForTimeout(6000);
   const adminText = await page.evaluate(() => document.getElementById('admin-schedule').innerText);
   // Preview tab
-  await page.evaluate(() => showAdminTab('preview'));
+  await page.click('#admin-tabs .tab:has-text("Preview")');
   await page.waitForFunction(() => document.querySelectorAll('#admin-preview-content .day-block').length > 5, null, { timeout: 60000 });
   await page.waitForTimeout(2000);
   const prev = await page.evaluate(() => {
