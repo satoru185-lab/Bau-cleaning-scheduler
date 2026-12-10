@@ -1,0 +1,16 @@
+name: Temporary check of deploy account
+on:
+  push:
+    branches: [check-deploy-account]
+jobs:
+  who:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Which account the deploy key is for (email only)
+        env:
+          SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          printf '%s' "$SA" > /tmp/k.json
+          echo "client_email: $(jq -r .client_email /tmp/k.json | sed 's/@/ AT /')"
+          echo "project: $(jq -r .project_id /tmp/k.json)"
+          rm /tmp/k.json
