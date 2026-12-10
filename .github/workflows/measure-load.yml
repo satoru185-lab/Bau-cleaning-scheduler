@@ -1,0 +1,12 @@
+name: Temporary measure schedule load time
+on:
+  push:
+    branches: [measure-load]
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm i --no-save playwright@1.49.0 http-server@14 && npx playwright install --with-deps chromium
+      - run: (npx http-server -p 8080 -c-1 -s . &) && sleep 3
+      - run: node .github/e2e/measure-load.mjs live=https://satoru185-lab.github.io/bau-cleaning-scheduler/ ${{ hashFiles('index.html') != '' && 'new=http://localhost:8080/index.html' || '' }}
