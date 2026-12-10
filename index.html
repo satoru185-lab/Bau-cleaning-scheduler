@@ -1254,6 +1254,26 @@ function slotKey(date, unit) {
   return `${dayKey(date)}_${unit}`;
 }
 
+// On a Unit E checkout day (E = A+B booked as one), the app shows Units A and B as their own
+// cleaning slots. The live Firebase cleanup job only counts 'E' as the checkout that day and
+// deleted any claim whose unit is A or B. So those claims are saved with unit 'E' and the real
+// slot in slotUnit ('A' or 'B'); the doc id stays YYYY-MM-DD_A / _B as before.
+async function claimUnitFields(date, unit) {
+  if (unit !== 'A' && unit !== 'B') return { unit };
+  try {
+    const icals = await fetchAllICals();
+    const day = new Date(date + 'T00:00:00');
+    const eStatus = classifyDay(icals['E'] || [], day);
+    const own = classifyDay(icals[unit] || [], day);
+    if (eStatus === 'checkout' && own !== 'checkout' && own !== 'both') return { unit: 'E', slotUnit: unit };
+  } catch (e) { /* calendar unreadable: save as before */ }
+  return { unit };
+}
+// The unit a claim is for (A or B on a Unit E checkout day, see claimUnitFields)
+function claimUnitOf(c, id) {
+  return (c && c.slotUnit) || (id && String(id).split('_')[1]) || (c && c.unit);
+}
+
 function formatDay(d) {
   return d.toLocaleDateString('en-US', { weekday:'short', month:'short', day:'numeric' });
 }
@@ -1685,7 +1705,7 @@ function autoAssignWaitlist(result) {
           } catch(e) { console.warn('New booking activity log failed:', e); }
           await setDoc(doc(db, 'claims', key), {
             cleaner: cleanerName,
-            date: dayKey(day), unit,
+            date: dayKey(day), ...(await claimUnitFields(dayKey(day), unit)),
             claimedAt: new Date().toISOString(),
             autoAssigned: true
           });
@@ -2237,7 +2257,7 @@ window.claimSlot = async function(key, date, unit) {
   }
   await setDoc(doc(db, 'claims', key), {
     cleaner: assignTo,
-    date, unit,
+    date, ...(await claimUnitFields(date, unit)),
     claimedAt: new Date().toISOString()
   });
   // Clear TBD pre-claim if it was this user's
@@ -2258,7 +2278,8 @@ window.unclaim = async function(key) {
   const { doc, deleteDoc, getDoc } = window._fb;
   const snap = await getDoc(doc(db, 'claims', key));
   if (snap.exists() && snap.data().cleaner === currentUser.name) {
-    const { date, unit } = snap.data();
+    const { date } = snap.data();
+    const unit = claimUnitOf(snap.data(), key);
     await deleteDoc(doc(db, 'claims', key));
     const dateLabel = new Date(date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
     notifySatoru(`↩️ Unit ${unit} released`, `${currentUser.name} released Unit ${unit} on ${dateLabel} — slot is now open`, 'warning');
@@ -2664,7 +2685,7 @@ window.adminAssign = async function(key, date, unit, cleanerName) {
   const previous = existing.exists() ? existing.data().cleaner : null;
   const checkinTime = existing.exists() ? (existing.data().checkinTime || '4:00 PM') : '4:00 PM';
   await setDoc(doc(db, 'claims', key), {
-    cleaner: cleanerName, date, unit,
+    cleaner: cleanerName, date, ...(await claimUnitFields(date, unit)),
     claimedAt: new Date().toISOString(),
     assignedByAdmin: true,
     checkinTime
@@ -2688,7 +2709,7 @@ window.adminRemove = async function(key) {
   const existing = await getDoc(doc(db, 'claims', key));
   const cleaner = existing.exists() ? existing.data().cleaner : null;
   const date = existing.exists() ? existing.data().date : null;
-  const unit = existing.exists() ? existing.data().unit : null;
+  const unit = existing.exists() ? claimUnitOf(existing.data(), key) : null;
   await deleteDoc(doc(db, 'claims', key));
   if (cleaner && date && unit) {
     const dateLabel = new Date(date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
@@ -4120,7 +4141,7 @@ async function showCleanerConfirmations() {
         <span style="font-size: 24px;">🎉</span>
         <div style="flex:1">
           <div style="font-weight:700; font-size:15px;">Cleaning confirmed!</div>
-          <div style="color:#86efac; font-size:14px; margin-top:2px;">Unit ${claim.unit} · ${dateLabel}</div>
+          <div style="color:#86efac; font-size:14px; margin-top:2px;">Unit ${claimUnitOf(claim, claim.id)} · ${dateLabel}</div>
         </div>
         <button onclick="dismissCleanerConfirmation('${claim.id}', this.closest('[data-claim]'))"
           data-claim="${claim.id}"
@@ -4947,10 +4968,11 @@ function loadMyHistory() {
       // Skip if a history record already exists for this date+unit combo (even with different doc ID)
       for (const [key, c] of Object.entries(myClaims)) {
         if (completed[key]) continue; // exact doc ID match
-        if (c.date && c.unit && completedSlots.has(`${c.date}_${c.unit}`)) continue; // date+unit match
+        const cUnit = claimUnitOf(c, key);
+        if (c.date && cUnit && completedSlots.has(`${c.date}_${cUnit}`)) continue; // date+unit match
         const claimDate = new Date(c.date + 'T12:00:00');
         if (claimDate <= today) {
-          rows.push({ date: c.date, unit: c.unit, nights: 0, status: 'in-progress', key,
+          rows.push({ date: c.date, unit: cUnit, nights: 0, status: 'in-progress', key,
             isPast: claimDate < today });
         }
       }
