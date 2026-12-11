@@ -1,7 +1,11 @@
 import { chromium } from 'playwright';
 const url = process.argv[2];
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 400, height: 860 }, deviceScaleFactor: 1.5, timezoneId: 'America/New_York' });
+const ctx = await browser.newContext({ viewport: { width: 400, height: 860 }, deviceScaleFactor: 1.5, timezoneId: 'America/New_York' });
+await ctx.addInitScript(() => { localStorage.setItem('savedUser', JSON.stringify({ name: 'Satoru', role: 'admin' })); });
+await ctx.route(/firestore\.googleapis\.com\/.*\/Write\//, r => r.abort());
+await ctx.route(/ntfy\.sh/, r => r.fulfill({ status: 200, body: '{}' }));
+const page = await ctx.newPage();
 await page.goto(url + '?v=' + Date.now());
 await page.waitForFunction(() => /checkouts assigned/.test((document.getElementById('admin-schedule') || {}).innerText || ''), null, { timeout: 90000 });
 await page.waitForTimeout(5000);
