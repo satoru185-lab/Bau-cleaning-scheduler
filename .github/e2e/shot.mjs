@@ -1,0 +1,20 @@
+import { chromium } from 'playwright';
+const url = process.argv[2];
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 400, height: 860 }, deviceScaleFactor: 1.5, timezoneId: 'America/New_York' });
+await page.goto(url + '?v=' + Date.now());
+await page.waitForFunction(() => /checkouts assigned/.test((document.getElementById('admin-schedule') || {}).innerText || ''), null, { timeout: 90000 });
+await page.waitForTimeout(5000);
+await page.click('#admin-tabs .tab:has-text("Preview")');
+await page.waitForFunction(() => document.querySelectorAll('#admin-preview-content .day-block').length > 5, null, { timeout: 60000 });
+await page.waitForTimeout(2000);
+// pick a stretch with a named cleaner and an occupied unit
+const idx = await page.evaluate(() => { const b = [...document.querySelectorAll('#admin-preview-content .day-block')]; const i = b.findIndex(x => x.querySelector('.name-tag') && x.querySelector('.slot-off:not(.slot-quiet)')); return i < 0 ? 0 : i; });
+const el = await page.evaluateHandle(i => document.querySelectorAll('#admin-preview-content .day-block')[i], idx);
+await el.scrollIntoViewIfNeeded();
+await page.evaluate(i => { const b = document.querySelectorAll('#admin-preview-content .day-block')[i]; window.scrollTo(0, b.getBoundingClientRect().top + window.scrollY - 10); }, idx);
+await page.waitForTimeout(500);
+const buf = await page.screenshot({ type: 'jpeg', quality: 70 });
+const b64 = buf.toString('base64');
+for (let i = 0; i < b64.length; i += 4000) console.log('IMG' + String(i / 4000).padStart(4, '0') + ' ' + b64.slice(i, i + 4000));
+await browser.close();

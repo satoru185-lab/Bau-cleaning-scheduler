@@ -138,38 +138,60 @@ h1 span { font-style: italic; color: var(--accent); }
   font-size: 0.82rem;
   border: 1px solid transparent;
 }
+/* Each kind of slot gets its own color and a stripe on the left, so they read at a glance */
 .slot.unclaimed {
   background: var(--unclaimed);
   border-color: #e0c060;
-}
-.slot.claimed-other {
-  background: var(--claimed);
-  border-color: var(--claimed-border);
-  opacity: 0.75;
+  border-left: 5px solid #e0a020;
 }
 .slot.claimed-mine {
   background: var(--mine);
   border-color: var(--mine-border);
+  border-left: 5px solid var(--mine-border);
 }
+/* Cleaning with a cleaner assigned */
 .slot.claimed-other {
-  background: var(--paper);
-  border-color: var(--border);
-  opacity: 0.6;
+  background: #e3f2e8;
+  border-color: #6aa583;
+  border-left: 5px solid var(--green);
 }
+.slot.claimed-other .slot-unit { color: #1d4d35; }
+.slot.claimed-other .slot-label { color: #3f6b53; }
+/* Possible cleaning, not booked yet */
 .slot.tbd-slot {
   background: #fffdf0;
   border-color: #f0c040;
   border-style: dashed;
+  border-left: 5px solid #f0c040;
 }
+/* No cleaning: occupied (gray stripes) */
 .slot.slot-off {
   flex-direction: row;
   align-items: center;
-  background: #f2f2f2;
-  border-color: #c0c0c0;
-  color: #888888;
+  background: repeating-linear-gradient(135deg, #e4e1dc 0 7px, #dad6cf 7px 14px);
+  border-color: #a9a399;
+  border-left: 5px solid #8f897f;
+  color: #5c574f;
 }
-.slot.slot-off .slot-unit { color: #888888; }
-.slot.slot-off.slot-quiet { background: var(--paper); border-color: var(--border); }
+.slot.slot-off .slot-unit, .slot.slot-off .slot-label { color: #5c574f; }
+/* No cleaning: empty or check-in only (plain white) */
+.slot.slot-off.slot-quiet {
+  background: #ffffff;
+  border-color: var(--border);
+  border-left: 5px solid var(--border);
+}
+.slot.slot-off.slot-quiet .slot-unit, .slot.slot-off.slot-quiet .slot-label { color: #9a917f; }
+/* Assigned cleaner's name: a solid green tag */
+.slot-claimer.name-tag {
+  display: inline-block;
+  background: var(--green);
+  color: #ffffff;
+  font-size: 0.85rem;
+  font-weight: 500;
+  padding: 0.2rem 0.65rem;
+  border-radius: 999px;
+  white-space: nowrap;
+}
 .slot-unit { font-weight: 500; min-width: 2rem; }
 .slot-label { flex: 1; padding: 0 0.75rem; color: var(--muted); font-size: 0.75rem; }
 .slot-claimer { font-size: 0.75rem; color: var(--green); }
@@ -1940,7 +1962,7 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
         }
       } else if (isClaimed) {
         const label = access === 'full' ? claim.cleaner : t('taken');
-        rightSide = `<span class="slot-claimer" style="color:var(--muted);font-size:0.78rem;">✓ ${label}</span>`;
+        rightSide = `<span class="slot-claimer name-tag">✓ ${label}</span>`;
       } else {
         rightSide = `<button class="claim-btn claim" onclick="claimSlot('${key}', '${dayKey(day)}', '${unit}')">${t('claim')}</button>`;
       }
@@ -2016,7 +2038,7 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
       slotEl.className = `slot slot-off${quiet ? ' slot-quiet' : ''}`;
       slotEl.dataset.unit = unit;
       slotEl.innerHTML = `<span class="slot-unit">Unit ${unit}${combined ? ' <span style="font-size:0.65rem;opacity:0.7;">(A+B)</span>' : ''}</span>
-        <span class="slot-label" style="color:#888888;">${cfg.label}</span>`;
+        <span class="slot-label">${cfg.label}</span>`;
       slotsDiv.appendChild(slotEl);
     }
     // Keep units in order (A, B, C, E, F) when every unit is listed
@@ -2877,7 +2899,6 @@ window._doRenderPreview = function _doRenderPreview() {
   container.querySelectorAll('button').forEach(b => {
     b.disabled = true;
     b.removeAttribute('onclick');
-    b.style.opacity = '0.55';
     b.style.cursor = 'default';
     b.title = 'Preview only';
   });
