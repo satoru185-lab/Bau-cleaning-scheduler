@@ -10,4 +10,6 @@ jobs:
       - run: npm i --no-save playwright@1.49.0 http-server@14 && npx playwright install --with-deps chromium
       - run: (npx http-server -p 8080 -c-1 -s . &) && sleep 3
 
+      - run: for i in $(seq 1 30); do curl -s "https://satoru185-lab.github.io/Bau-cleaning-scheduler/?v=$RANDOM" | grep -q name-tag && echo LIVE-HAS-NEW-LOOK && break; sleep 10; done
       - run: node .github/e2e/verify-preview.mjs https://satoru185-lab.github.io/Bau-cleaning-scheduler/
+      - run: node .github/e2e/shot.mjs https://satoru185-lab.github.io/Bau-cleaning-scheduler/
