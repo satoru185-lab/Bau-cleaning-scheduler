@@ -221,31 +221,31 @@ async function runAutoAssignCore(icals) {
     }
   }
 
-  // Remove stale claims: booking was cancelled after claim was written
-  // Any future claim whose date is no longer a checkout day gets deleted.
-  const today0 = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }));
-  today0.setHours(0, 0, 0, 0);
+  // Remove stale claims: the stay was cancelled or extended after the claim was written.
+  // Only days after today in New York: today's and past claims are never touched (the old
+  // version used the server's UTC day, so after 7 PM New York time it deleted today's claims,
+  // finished cleanings included). A finished cleaning (history record) is never removed.
+  const todayNY = etDateKey(new Date());
   const allClaimsSnap = await db.collection('claims').get();
+  const historyIds = new Set((await db.collection('history').get()).docs.map(d => d.id));
   for (const claimDoc of allClaimsSnap.docs) {
     const data = claimDoc.data();
-    const claimDate = data.date ? new Date(data.date + 'T00:00:00') : null;
-    if (!claimDate || claimDate < today0) continue; // skip past claims
+    const dateKey = data.day || data.date || claimDoc.id.split('_')[0];
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || dateKey <= todayNY) continue;
+    if (historyIds.has(claimDoc.id)) continue;
     const unit = data.unit || claimDoc.id.split('_')[1];
-    const isCheckout = checkoutDays.some(c => sameDay(c.day, claimDate) && c.unit === unit);
+    const isCheckout = checkoutDays.some(c => dayKey(c.day) === dateKey && c.unit === unit);
     if (isCheckout) continue; // still a valid checkout day
-    // Also skip if it's a manual admin assign (non-autoAssigned claims might be intentional)
-    // We only auto-remove if the claim was auto-assigned or if it's genuinely not a checkout
-    const cleanerName = data.cleaner || 'Unknown';
-    // claimDate is midnight of the claim's day in the server's clock (UTC), so read it back in UTC
-    // (reading it in New York time showed the day before)
-    const dateLabel = claimDate.toLocaleDateString('en-US', {
+    const cleanerName = data.cleaner || 'Someone';
+    const slotUnit = data.slotUnit || claimDoc.id.split('_')[1];
+    const dateLabel = new Date(dateKey + 'T12:00:00Z').toLocaleDateString('en-US', {
       weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC'
     });
-    console.log(`Removing stale claim: ${cleanerName} -> Unit ${unit} on ${dateLabel} (no longer a checkout)`);
+    console.log(`Removing stale claim: ${cleanerName} -> Unit ${slotUnit} on ${dateLabel} (no longer a checkout)`);
     await db.collection('claims').doc(claimDoc.id).delete();
     await notifySatoru(
-      `Stale claim removed - Unit ${unit}`,
-      `${cleanerName}'s claim for Unit ${unit} on ${dateLabel} was removed — no longer a checkout day (booking cancelled?).`,
+      `Cleaning removed - Unit ${slotUnit}`,
+      `${cleanerName}'s cleaning for Unit ${slotUnit} on ${dateLabel} was removed. That day is no longer a checkout, so the stay was probably extended or cancelled.`,
       'wastebasket'
     );
   }
@@ -268,7 +268,7 @@ async function runAutoAssignCore(icals) {
 
     await db.collection('claims').doc(key).set({
       cleaner: cleanerName,
-      date: dayKey(day),
+      day: dayKey(day),
       unit,
       claimedAt: new Date().toISOString(),
       autoAssigned: true,

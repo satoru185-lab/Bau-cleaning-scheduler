@@ -951,7 +951,7 @@ function applyLang() {
 
 async function initFirebase(config) {
   // Both SDK files load in parallel (they used to load one after the other)
-  const [{ initializeApp }, { getFirestore, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, collection, onSnapshot, query, where, orderBy, limit, addDoc }]
+  const [{ initializeApp }, { getFirestore, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, collection, onSnapshot, query, where, orderBy, limit, addDoc, deleteField }]
     = await Promise.all([
       import('https://www.gstatic.com/firebasejs/10.7.0/firebase-app.js'),
       import('https://www.gstatic.com/firebasejs/10.7.0/firebase-firestore.js'),
@@ -959,7 +959,7 @@ async function initFirebase(config) {
 
   const app = initializeApp(config);
   db = getFirestore(app);
-  window._fb = { doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, collection, onSnapshot, query, where, orderBy, limit, addDoc };
+  window._fb = { doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, collection, onSnapshot, query, where, orderBy, limit, addDoc, deleteField };
   window._db = db;
   return true;
 }
@@ -1294,6 +1294,16 @@ async function claimUnitFields(date, unit) {
 // The unit a claim is for (A or B on a Unit E checkout day, see claimUnitFields)
 function claimUnitOf(c, id) {
   return (c && c.slotUnit) || (id && String(id).split('_')[1]) || (c && c.unit);
+}
+// A claim's day (YYYY-MM-DD). Claims save it as `day`, not `date`: the live Firebase cleanup job
+// (until its update is deployed) works only on claims with a `date` field, and it deleted every
+// claim for today after 7 PM New York time, finished cleanings included. This page does that
+// cleanup itself instead (cleanupStaleClaims), and only for days after today.
+function claimDateOf(c, id) {
+  return (c && (c.day || c.date)) || (id && String(id).split('_')[0]) || null;
+}
+function nyDateKey(d = new Date()) {
+  return d.toLocaleDateString('en-CA', { timeZone: 'America/New_York' }); // YYYY-MM-DD
 }
 
 function formatDay(d) {
@@ -1727,7 +1737,7 @@ function autoAssignWaitlist(result) {
           } catch(e) { console.warn('New booking activity log failed:', e); }
           await setDoc(doc(db, 'claims', key), {
             cleaner: cleanerName,
-            date: dayKey(day), ...(await claimUnitFields(dayKey(day), unit)),
+            day: dayKey(day), ...(await claimUnitFields(dayKey(day), unit)),
             claimedAt: new Date().toISOString(),
             autoAssigned: true
           });
@@ -2279,7 +2289,7 @@ window.claimSlot = async function(key, date, unit) {
   }
   await setDoc(doc(db, 'claims', key), {
     cleaner: assignTo,
-    date, ...(await claimUnitFields(date, unit)),
+    day: date, ...(await claimUnitFields(date, unit)),
     claimedAt: new Date().toISOString()
   });
   // Clear TBD pre-claim if it was this user's
@@ -2300,7 +2310,7 @@ window.unclaim = async function(key) {
   const { doc, deleteDoc, getDoc } = window._fb;
   const snap = await getDoc(doc(db, 'claims', key));
   if (snap.exists() && snap.data().cleaner === currentUser.name) {
-    const { date } = snap.data();
+    const date = claimDateOf(snap.data(), key);
     const unit = claimUnitOf(snap.data(), key);
     await deleteDoc(doc(db, 'claims', key));
     const dateLabel = new Date(date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
@@ -2314,6 +2324,55 @@ let adminSlots = [], adminCleanerNames = [];
 let adminFullSlots = [];
 
 const ICAL_SHOW_OLD_MAX_AGE = 3 * 24 * 60 * 60 * 1000; // show a saved copy up to 3 days old while the fresh one loads
+
+// Claims saved before the switch to `day` (or by an older copy of this page or the Firebase job)
+// still have `date`; move it to `day` so the Firebase cleanup job leaves them alone.
+async function moveClaimDatesToDay(claims) {
+  const { doc, updateDoc, deleteField } = window._fb;
+  if (!deleteField) return;
+  for (const [key, c] of Object.entries(claims)) {
+    if (!c || !c.date) continue;
+    try { await updateDoc(doc(db, 'claims', key), { day: c.day || c.date, date: deleteField() }); }
+    catch (e) { console.warn('Could not update claim', key, e.message); }
+  }
+}
+
+// Remove claims whose day is no longer a checkout (the stay was extended or cancelled).
+// Only days after today in New York, never a finished cleaning, and only when this page has a
+// fresh calendar for the unit (an empty or failed calendar read never removes anything).
+let _staleCleanupAt = 0;
+async function cleanupStaleClaims(claims, completedKeys) {
+  if (!currentUser || currentUser.role !== 'admin') return;
+  if (Date.now() - _staleCleanupAt < 10 * 60 * 1000) return;
+  _staleCleanupAt = Date.now();
+  let icals;
+  try { icals = await fetchAllICals(); } catch (e) { return; }
+  const fresh = new Set(_icalFreshUnits || []);
+  const todayNY = nyDateKey();
+  const { doc, deleteDoc } = window._fb;
+  for (const [key, c] of Object.entries(claims)) {
+    const date = claimDateOf(c, key);
+    const unit = claimUnitOf(c, key);
+    if (!c || !date || !unit || date <= todayNY) continue;
+    if (completedKeys.has(key) || completedKeys.has(`${date}_${unit}`)) continue;
+    const ab = unit === 'A' || unit === 'B';
+    const needed = ab ? [unit, 'E'] : [unit];
+    if (!needed.every(u => fresh.has(u) && (icals[u] || []).length)) continue;
+    const day = new Date(date + 'T00:00:00');
+    const own = classifyDay(icals[unit] || [], day);
+    const e = ab ? classifyDay(icals['E'] || [], day) : null;
+    if (own === 'checkout' || own === 'both' || e === 'checkout' || e === 'both') continue;
+    try {
+      await deleteDoc(doc(db, 'claims', key));
+    } catch (err) { console.warn('Could not remove claim', key, err.message); continue; }
+    const cleaner = c.cleaner || 'Someone';
+    const dateLabel = new Date(date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    notifySatoru(`Cleaning removed - Unit ${unit}`,
+      `${cleaner}'s cleaning for Unit ${unit} on ${dateLabel} was removed. That day is no longer a checkout, so the stay was probably extended or cancelled.`,
+      'wastebasket');
+    logActivity('stale_remove', `Removed ${cleaner} from Unit ${unit} · ${dateLabel} (no longer a checkout)`, { unit, date, cleaner });
+  }
+}
 
 async function loadAdminSchedule() {
   const container = document.getElementById('admin-schedule');
@@ -2395,15 +2454,27 @@ async function loadAdminSchedule() {
     reRenderAdmin();
   });
 
+  let historyLoaded = false;
+  const housekeepClaims = () => {
+    if (!historyLoaded) return;
+    moveClaimDatesToDay(latestAdminClaims).catch(() => {});
+    // wait a little so the fresh calendar (loaded above) is in before deciding anything
+    setTimeout(() => { cleanupStaleClaims(latestAdminClaims, adminCompletedKeys).catch(() => {}); }, 15000);
+  };
+
   onSnapshot(collection(db, 'history'), histSnap => {
     adminCompletedKeys = new Set();
     histSnap.forEach(d => { adminCompletedKeys.add(d.id); });
+    const first = !historyLoaded;
+    historyLoaded = true;
+    if (first) housekeepClaims();
     reRenderAdmin();
   });
 
   onSnapshot(collection(db, 'claims'), snap => {
     latestAdminClaims = {};
     snap.forEach(d => { latestAdminClaims[d.id] = d.data(); });
+    if (Object.values(latestAdminClaims).some(c => c && c.date)) housekeepClaims();
     reRenderAdmin();
   });
 
@@ -2707,7 +2778,7 @@ window.adminAssign = async function(key, date, unit, cleanerName) {
   const previous = existing.exists() ? existing.data().cleaner : null;
   const checkinTime = existing.exists() ? (existing.data().checkinTime || '4:00 PM') : '4:00 PM';
   await setDoc(doc(db, 'claims', key), {
-    cleaner: cleanerName, date, ...(await claimUnitFields(date, unit)),
+    cleaner: cleanerName, day: date, ...(await claimUnitFields(date, unit)),
     claimedAt: new Date().toISOString(),
     assignedByAdmin: true,
     checkinTime
@@ -2730,7 +2801,7 @@ window.adminRemove = async function(key) {
   const { doc, deleteDoc, getDoc } = window._fb;
   const existing = await getDoc(doc(db, 'claims', key));
   const cleaner = existing.exists() ? existing.data().cleaner : null;
-  const date = existing.exists() ? existing.data().date : null;
+  const date = existing.exists() ? claimDateOf(existing.data(), key) : null;
   const unit = existing.exists() ? claimUnitOf(existing.data(), key) : null;
   await deleteDoc(doc(db, 'claims', key));
   if (cleaner && date && unit) {
@@ -4149,7 +4220,7 @@ async function showCleanerConfirmations() {
     container.innerHTML = '';
 
     for (const claim of unnotified) {
-      const dateLabel = new Date(claim.date + 'T12:00:00').toLocaleDateString('en-US', { weekday:'short', month:'short', day:'numeric' });
+      const dateLabel = new Date(claimDateOf(claim, claim.id) + 'T12:00:00').toLocaleDateString('en-US', { weekday:'short', month:'short', day:'numeric' });
       const card = document.createElement('div');
       card.style.cssText = `
         background: linear-gradient(135deg, #1a3a2a, #0f2219);
@@ -4990,10 +5061,11 @@ function loadMyHistory() {
       for (const [key, c] of Object.entries(myClaims)) {
         if (completed[key]) continue; // exact doc ID match
         const cUnit = claimUnitOf(c, key);
-        if (c.date && cUnit && completedSlots.has(`${c.date}_${cUnit}`)) continue; // date+unit match
-        const claimDate = new Date(c.date + 'T12:00:00');
+        const cDate = claimDateOf(c, key);
+        if (cDate && cUnit && completedSlots.has(`${cDate}_${cUnit}`)) continue; // date+unit match
+        const claimDate = new Date(cDate + 'T12:00:00');
         if (claimDate <= today) {
-          rows.push({ date: c.date, unit: cUnit, nights: 0, status: 'in-progress', key,
+          rows.push({ date: cDate, unit: cUnit, nights: 0, status: 'in-progress', key,
             isPast: claimDate < today });
         }
       }

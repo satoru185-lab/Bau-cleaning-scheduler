@@ -1,4 +1,4 @@
-name: Temporary check of Unit E claim shape
+name: Temporary check of claim day field
 on:
   push:
     branches: [verify-e-claims]
@@ -8,8 +8,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: npm i --no-save playwright@1.49.0 http-server@14 && npx playwright install --with-deps chromium
-      - run: (npx http-server -p 8080 -c-1 -s . &) && sleep 3
-
-      - run: for i in $(seq 1 30); do curl -s "https://satoru185-lab.github.io/Bau-cleaning-scheduler/?v=$RANDOM" | grep -q name-tag && echo LIVE-HAS-NEW-LOOK && break; sleep 10; done
-      - run: node .github/e2e/verify-preview.mjs https://satoru185-lab.github.io/Bau-cleaning-scheduler/
-      - run: node .github/e2e/shot.mjs https://satoru185-lab.github.io/Bau-cleaning-scheduler/
+      - run: |
+          mkdir -p /tmp/site && cp index.html /tmp/site/ && cp -r $(ls -d */ | grep -v node_modules) /tmp/site/ 2>/dev/null || true
+          python3 - <<'PY'
+          p='/tmp/site/index.html'; s=open(p).read()
+          a='async function loadAdminSchedule() {'
+          hook='window.__t = { cleanupStaleClaims, moveClaimDatesToDay, claimDateOf, nyDateKey, classifyDay, fetchAllICals, reset: () => { _staleCleanupAt = 0; }, get db() { return db; } };\n'
+          assert s.count(a)==1; s=s.replace(a, hook+a); open(p,'w').write(s)
+          PY
+      - run: (npx http-server /tmp/site -p 8080 -c-1 -s &) && sleep 3
+      - run: node .github/e2e/verify-claims-day.mjs http://localhost:8080/index.html
+      - run: node .github/e2e/verify-preview.mjs http://localhost:8080/index.html
