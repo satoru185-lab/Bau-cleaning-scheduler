@@ -1632,7 +1632,6 @@ async function getCheckoutSlots() {
     const eStatus = classifyDay(icals['E']||[], day);
     const nextDay = new Date(day); nextDay.setDate(day.getDate() + 1);
     const nextKey = dayKey(nextDay);
-    const eNextStatus = classifyDay(icals['E']||[], nextDay);
     const eActive = eStatus && eStatus !== 'open';
     for (const u of ['A','B','C','F']) {
       const todayStatus = classifyDay(icals[u]||[], day);
@@ -1645,7 +1644,8 @@ async function getCheckoutSlots() {
       const tomorrowOk = !nextStatus || nextStatus === 'open' || nextStatus === 'checkin' || nextStatus === 'both';
       if (eActive && (u === 'A' || u === 'B')) continue;
       if (tonightFree && tomorrowOk) {
-        if ((u === 'A' || u === 'B') && (eNextStatus === 'checkin' || eNextStatus === 'both')) continue;
+        // A Unit E check-in tomorrow doesn't rule out A or B: a guest could still book A (or B) up to
+        // that day and check out the morning E arrives, so it stays open to the waitlist.
         if (!tbdByDay[nextKey]) tbdByDay[nextKey] = [];
         tbdByDay[nextKey].push({ unit: u });
       }
