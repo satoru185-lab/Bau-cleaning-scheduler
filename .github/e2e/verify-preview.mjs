@@ -46,8 +46,10 @@ for (const tz of ['America/New_York', 'Asia/Tokyo']) {
   // compare status with admin schedule for first days: count "Occupied" in day blocks
   const adminOcc = await page.evaluate(() => [...document.querySelectorAll('#admin-schedule .day-block')].filter(b => !b.style.opacity).slice(0, 30).map(b => ({ h: b.querySelector('.day-header').innerText.trim(), occ: (b.innerText.match(/Occupied/g) || []).length, na: (b.innerText.match(/N\/A \(Unit E\)/g) || []).length })));
   let mism = 0;
-  for (const a of adminOcc) { const p = prev.perDay.find(d => d.h.split('·')[0].trim() === a.h.split('·')[0].trim()); if (!p) continue; const po = p.units.filter(x => /Occupied/.test(x)).length, pn = p.units.filter(x => /N\/A/.test(x)).length; if (po !== a.occ || pn !== a.na) { mism++; console.log(`  mismatch ${a.h}: admin occ ${a.occ} na ${a.na}, preview occ ${po} na ${pn}`); } }
+  for (const a of adminOcc) { const p = prev.perDay.find(d => d.h.split('·')[0].trim() === a.h.split('·')[0].trim()); if (!p) continue; const po = p.units.filter(x => /Occupied/.test(x)).length, pn = p.units.filter(x => /N\/A/.test(x)).length; if (po !== a.occ || pn > a.na) { mism++; console.log(`  mismatch ${a.h}: admin occ ${a.occ} na ${a.na}, preview occ ${po} na ${pn}`); } }
   ok(mism === 0, 'Occupied / N/A tiles match the Schedule tab day by day');
+  const d27 = prev.perDay.find(d => /DEC 27/i.test(d.h));
+  if (d27) { const ua = d27.units.find(x => x.startsWith('Unit A')) || ''; console.log('  Dec 27 Unit A:', ua.replace(/\s+/g, ' ')); ok(/TBD/.test(ua) && !/N\/A/.test(ua), 'Dec 27 Unit A is open to the waitlist (E check-in day)'); }
   if (tz === 'America/New_York') {
     await page.screenshot({ path: 'preview-full.png', fullPage: false });
     await page.evaluate(() => { const a = document.querySelectorAll('#admin-preview-content .day-block')[6]; if (a) a.scrollIntoView(); });
