@@ -13,7 +13,13 @@ await ctx.route(/ntfy\.sh/, async r => { pushes.push(r.request().postData()); aw
 const page = await ctx.newPage();
 const errors = []; page.on('pageerror', e => errors.push(e.message));
 await page.goto(url + '?v=' + Date.now());
-await page.waitForFunction(() => /checkouts assigned/.test((document.getElementById('admin-schedule') || {}).innerText || ''), null, { timeout: 90000 });
+try {
+  await page.waitForFunction(() => /checkouts assigned/.test((document.getElementById('admin-schedule') || {}).innerText || ''), null, { timeout: 90000 });
+} catch (e) {
+  console.log('  load failed; errors:', JSON.stringify(errors));
+  console.log('  text:', (await page.evaluate(() => document.body.innerText)).slice(0, 600));
+  process.exit(1);
+}
 await page.waitForTimeout(20000); // let the page's own housekeeping run (its writes are blocked)
 console.log('  pushes from page load housekeeping:', JSON.stringify(pushes));
 const r = await page.evaluate(async () => {
