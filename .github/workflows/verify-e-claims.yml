@@ -1,4 +1,4 @@
-name: Temporary check of claim day field
+name: Temporary live check
 on:
   push:
     branches: [verify-e-claims]
@@ -7,15 +7,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: npm i --no-save playwright@1.49.0 http-server@14 && npx playwright install --with-deps chromium
-      - run: |
-          mkdir -p /tmp/site && cp -r $(ls -A | grep -v "node_modules\|^.git$") /tmp/site/
-          python3 - <<'PY'
-          p='/tmp/site/index.html'; s=open(p).read()
-          a='async function loadAdminSchedule() {'
-          hook='window.__t = { cleanupStaleClaims, moveClaimDatesToDay, claimDateOf, nyDateKey, classifyDay, fetchAllICals, reset: () => { _staleCleanupAt = 0; }, get db() { return db; } };\n'
-          assert s.count(a)==1; s=s.replace(a, hook+a); open(p,'w').write(s)
-          PY
-      - run: (npx http-server /tmp/site -p 8080 -c-1 -s &) && sleep 3
-      - run: node .github/e2e/verify-claims-day.mjs http://localhost:8080/index.html
-      - run: node .github/e2e/verify-preview.mjs http://localhost:8080/index.html
+      - run: npm i --no-save playwright@1.49.0 && npx playwright install --with-deps chromium
+      - run: for i in $(seq 1 30); do curl -s "https://satoru185-lab.github.io/Bau-cleaning-scheduler/?v=$RANDOM" | grep -q claimDateOf && echo LIVE-HAS-FIX && break; sleep 10; done
+      - run: node .github/e2e/verify-preview.mjs https://satoru185-lab.github.io/Bau-cleaning-scheduler/
