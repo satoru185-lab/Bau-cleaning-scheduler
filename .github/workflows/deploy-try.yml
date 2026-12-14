@@ -1,4 +1,4 @@
-name: Deploy Firebase functions
+name: Deploy Firebase functions (try)
 
 # Deploys functions/ to Firebase whenever it changes on main, so fixes go live
 # without running `firebase deploy` by hand. Uses the same service account
@@ -8,8 +8,8 @@ name: Deploy Firebase functions
 
 on:
   push:
-    branches: [main]
-    paths: ['functions/**']
+    branches: [deploy-try]
+
   workflow_dispatch:
 
 concurrency:
@@ -42,5 +42,5 @@ jobs:
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$KEY"
           trap 'rm -f "$KEY"' EXIT
           export GOOGLE_APPLICATION_CREDENTIALS="$KEY"
-          npx --yes firebase-tools@latest deploy --only functions \
+          npx --yes firebase-tools@13.35.1 deploy --only functions \
             --project bau-guesthaus-cleaning --non-interactive
