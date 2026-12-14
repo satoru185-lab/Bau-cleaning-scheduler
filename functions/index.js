@@ -1,6 +1,6 @@
 const { onSchedule } = require('firebase-functions/v2/scheduler');
 const { initializeApp } = require('firebase-admin/app');
-const { getFirestore } = require('firebase-admin/firestore');
+const { getFirestore, FieldValue } = require('firebase-admin/firestore');
 const BookingLog = require('./booking-log');
 
 initializeApp();
@@ -113,34 +113,52 @@ async function syncBookingLog(rawByUnit) {
   }
 }
 
+// A real Airbnb calendar: a full VCALENDAR with at least one event. Airbnb sometimes
+// answers with an error page or an empty calendar for a few minutes; that must never be
+// read as "no bookings", or every future cleaning on that unit looks cancelled.
+function isGoodICal(text) {
+  return typeof text === 'string' && text.includes('BEGIN:VCALENDAR') &&
+         text.includes('END:VCALENDAR') && text.includes('BEGIN:VEVENT');
+}
+
 async function fetchAllICals() {
   const icals = {};
   const rawByUnit = {};
+  const fresh = new Set(); // units read from Airbnb just now with a good calendar
   await Promise.all(UNITS.map(async unit => {
     const url = ICAL_URLS[unit];
     if (!url) { icals[unit] = []; return; }
     try {
       const res  = await fetch(url);
       const text = await res.text();
-      if (text.trim().length > 20) {
+      if (res.ok && isGoodICal(text)) {
         icals[unit] = parseICal(text);
-        if (text.includes('BEGIN:VCALENDAR') && text.includes('END:VCALENDAR')) rawByUnit[unit] = text;
-        // Save raw iCal text to Firestore so the Worker can serve it
+        rawByUnit[unit] = text;
+        fresh.add(unit);
+        // Save raw iCal text to Firestore so the app and the Worker can serve it
         await db.collection('ical_cache').doc(unit).set({
           raw: text,
           fetchedAt: new Date().toISOString(),
           unit,
         });
         console.log(`Saved iCal for unit ${unit} to Firestore (${text.length} bytes)`);
-      } else {
-        icals[unit] = [];
-        console.warn(`iCal for unit ${unit} returned empty/short response`);
+        return;
       }
+      console.warn(`iCal for unit ${unit} was not a usable calendar (HTTP ${res.status}, ${text.length} bytes)`);
     } catch (e) {
       console.warn(`iCal fetch failed for Unit ${unit}:`, e.message);
+    }
+    // Fall back to the last good copy so reminders and auto-assign still work. The unit is
+    // not marked fresh, so nothing is removed or expired from it on this run.
+    try {
+      const cached = await db.collection('ical_cache').doc(unit).get();
+      const raw = cached.exists ? cached.data().raw : '';
+      icals[unit] = isGoodICal(raw) ? parseICal(raw) : [];
+    } catch (e) {
       icals[unit] = [];
     }
   }));
+  Object.defineProperty(icals, 'fresh', { value: fresh, enumerable: false });
   try {
     await syncBookingLog(rawByUnit);
   } catch (e) {
@@ -173,6 +191,9 @@ async function notifySatoru(title, body, tags = 'broom', extraHeaders = {}) {
 async function runAutoAssignCore(icals) {
   console.log('auto-assign: starting', new Date().toISOString());
   const days  = getDays(60);
+  // Units whose calendar came from Airbnb just now. Without this info (an older caller),
+  // treat nothing as fresh, so nothing is removed.
+  const isFresh = u => !!(icals.fresh && icals.fresh.has(u));
 
   // Build checkout days
   const checkoutDays = [];
@@ -208,6 +229,7 @@ async function runAutoAssignCore(icals) {
       const key     = `${dayKey(tomorrow)}_${unit}`;
       const tbdSnap = await db.collection('tbd_claims').doc(key).get();
       if (!tbdSnap.exists) continue;
+      if (!isFresh(unit)) continue; // calendar not read just now: don't expire on old data
       const isCheckout = checkoutDays.some(c => sameDay(c.day, tomorrow) && c.unit === unit);
       if (isCheckout) continue;
       const cleanerName = tbdSnap.data().cleaner;
@@ -230,10 +252,25 @@ async function runAutoAssignCore(icals) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || dateKey <= todayNY) continue;
     if (historyIds.has(claimDoc.id)) continue;
     const unit = data.unit || claimDoc.id.split('_')[1];
-    const isCheckout = checkoutDays.some(c => dayKey(c.day) === dateKey && c.unit === unit);
-    if (isCheckout) continue; // still a valid checkout day
-    const cleanerName = data.cleaner || 'Someone';
     const slotUnit = data.slotUnit || claimDoc.id.split('_')[1];
+    const isCheckout = checkoutDays.some(c => dayKey(c.day) === dateKey && (c.unit === unit || c.unit === slotUnit));
+    if (isCheckout) {
+      if (data.staleSeenAt) await claimDoc.ref.update({ staleSeenAt: FieldValue.delete() });
+      continue; // still a valid checkout day
+    }
+    // Only judge with calendars read from Airbnb just now (A and B also depend on E).
+    const needed = new Set([unit, slotUnit]);
+    if (['A', 'B'].includes(unit) || ['A', 'B'].includes(slotUnit)) needed.add('E');
+    if (![...needed].every(isFresh)) continue;
+    // Two runs in a row, at least 15 minutes apart, must agree before a cleaning is removed,
+    // so one odd answer from Airbnb can't delete anything.
+    if (!data.staleSeenAt) {
+      await claimDoc.ref.update({ staleSeenAt: new Date().toISOString() });
+      console.log(`Claim ${claimDoc.id} no longer looks like a checkout; will check again next run`);
+      continue;
+    }
+    if (Date.now() - new Date(data.staleSeenAt).getTime() < 15 * 60 * 1000) continue;
+    const cleanerName = data.cleaner || 'Someone';
     const dateLabel = new Date(dateKey + 'T12:00:00Z').toLocaleDateString('en-US', {
       weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC'
     });
