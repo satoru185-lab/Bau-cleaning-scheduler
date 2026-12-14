@@ -2342,6 +2342,10 @@ async function moveClaimDatesToDay(claims) {
 // fresh calendar for the unit (an empty or failed calendar read never removes anything).
 let _staleCleanupAt = 0;
 async function cleanupStaleClaims(claims, completedKeys) {
+  // The app no longer removes cleanings itself (Dec 14). Only the Firebase function does,
+  // and only when Airbnb's calendar loaded properly on two checks at least 15 minutes
+  // apart, so a calendar that fails to load or loads half-empty can't remove anything.
+  return;
   if (!currentUser || currentUser.role !== 'admin') return;
   if (Date.now() - _staleCleanupAt < 10 * 60 * 1000) return;
   _staleCleanupAt = Date.now();

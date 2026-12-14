@@ -82,13 +82,20 @@ function sameDay(a, b) {
 }
 
 // ── Fetch all iCals ────────────────────────────────────────
+// Units whose calendar loaded as a real calendar this run. A failed or empty answer is
+// never read as "no bookings", so nothing is expired from it.
+const freshUnits = new Set();
+
 async function fetchAllICals() {
   const icals = {};
   await Promise.all(UNITS.map(async unit => {
     try {
       const res  = await fetch(`${WORKER}?unit=${unit}&_=${Date.now()}`);
       const text = await res.text();
-      icals[unit] = text.trim().length > 20 ? parseICal(text) : [];
+      const good = res.ok && text.includes('BEGIN:VCALENDAR') && text.includes('END:VCALENDAR') && text.includes('BEGIN:VEVENT');
+      icals[unit] = good ? parseICal(text) : [];
+      if (good) freshUnits.add(unit);
+      else console.warn(`iCal for Unit ${unit} was not a usable calendar`);
     } catch (e) {
       console.warn(`iCal fetch failed for Unit ${unit}:`, e.message);
       icals[unit] = [];
@@ -152,6 +159,7 @@ async function main() {
       const key = `${dayKey(tomorrow)}_${unit}`;
       const tbdSnap = await db.collection('tbd_claims').doc(key).get();
       if (!tbdSnap.exists) continue;
+      if (!freshUnits.has(unit)) continue; // calendar didn't load: never expire on missing data
 
       // Check if tomorrow is actually a checkout now — if so, don't expire (auto-assign will handle it)
       const isCheckout = checkoutDays.some(c => sameDay(c.day, tomorrow) && c.unit === unit);

@@ -231,7 +231,14 @@ async function runAutoAssignCore(icals) {
       if (!tbdSnap.exists) continue;
       if (!isFresh(unit)) continue; // calendar not read just now: don't expire on old data
       const isCheckout = checkoutDays.some(c => sameDay(c.day, tomorrow) && c.unit === unit);
-      if (isCheckout) continue;
+      if (isCheckout) {
+        if (tbdSnap.data().expireSeenAt) await db.collection('tbd_claims').doc(key).update({ expireSeenAt: FieldValue.delete() });
+        continue;
+      }
+      // Same rule as cleanings: checks over 25+ minutes must agree before the spot is cleared.
+      const seen = tbdSnap.data().expireSeenAt;
+      if (!seen) { await db.collection('tbd_claims').doc(key).update({ expireSeenAt: new Date().toISOString() }); continue; }
+      if (Date.now() - new Date(seen).getTime() < 25 * 60 * 1000) continue;
       const cleanerName = tbdSnap.data().cleaner;
       console.log(`Expiring stale TBD: ${cleanerName} on Unit ${unit} tomorrow`);
       await db.collection('tbd_claims').doc(key).delete();
@@ -262,14 +269,15 @@ async function runAutoAssignCore(icals) {
     const needed = new Set([unit, slotUnit]);
     if (['A', 'B'].includes(unit) || ['A', 'B'].includes(slotUnit)) needed.add('E');
     if (![...needed].every(isFresh)) continue;
-    // Two runs in a row, at least 15 minutes apart, must agree before a cleaning is removed,
-    // so one odd answer from Airbnb can't delete anything.
+    // At least three checks over 25+ minutes must all agree before a cleaning is removed (any
+    // check that still sees a checkout clears the mark), so a calendar that loads oddly for a
+    // few minutes can't delete anything.
     if (!data.staleSeenAt) {
       await claimDoc.ref.update({ staleSeenAt: new Date().toISOString() });
       console.log(`Claim ${claimDoc.id} no longer looks like a checkout; will check again next run`);
       continue;
     }
-    if (Date.now() - new Date(data.staleSeenAt).getTime() < 15 * 60 * 1000) continue;
+    if (Date.now() - new Date(data.staleSeenAt).getTime() < 25 * 60 * 1000) continue;
     const cleanerName = data.cleaner || 'Someone';
     const dateLabel = new Date(dateKey + 'T12:00:00Z').toLocaleDateString('en-US', {
       weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC'
