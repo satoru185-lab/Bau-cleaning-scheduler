@@ -42,5 +42,8 @@ jobs:
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$KEY"
           trap 'rm -f "$KEY"' EXIT
           export GOOGLE_APPLICATION_CREDENTIALS="$KEY"
-          npx --yes firebase-tools@13.35.1 deploy --only functions \
-            --project bau-guesthaus-cleaning --non-interactive
+          set -o pipefail
+          npx --yes firebase-tools@latest deploy --only functions \
+            --project bau-guesthaus-cleaning --non-interactive --debug 2>&1 \
+            | grep -iE 'error|status|denied|permission|<<< \[apiv2\]\[(status|body)\]|>>> \[apiv2\]\[query\]|PERMISSION|✔|deploy' \
+            | grep -viE 'authorization|bearer|private_key|access_token' 
