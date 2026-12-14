@@ -213,11 +213,7 @@ async function runAutoAssignCore(icals) {
       const cleanerName = tbdSnap.data().cleaner;
       console.log(`Expiring stale TBD: ${cleanerName} on Unit ${unit} tomorrow`);
       await db.collection('tbd_claims').doc(key).delete();
-      await notifySatoru(
-        `TBD expired - Unit ${unit}`,
-        `No booking came in. ${cleanerName}'s waitlist for Unit ${unit} tomorrow was removed.`,
-        'hourglass'
-      );
+      // No push: a waitlist spot that clears because no booking came is expected (Satoru, Dec 14).
     }
   }
 

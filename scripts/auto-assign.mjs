@@ -160,11 +160,7 @@ async function main() {
       const cleanerName = tbdSnap.data().cleaner;
       console.log(`Expiring stale TBD: ${cleanerName} on Unit ${unit} tomorrow (no booking came in)`);
       await db.collection('tbd_claims').doc(key).delete();
-      await notifySatoru(
-        `TBD expired - Unit ${unit}`,
-        `No booking came in. ${cleanerName}'s waitlist slot for Unit ${unit} tomorrow was removed.`,
-        'hourglass'
-      );
+      // No push: a waitlist spot that clears because no booking came is expected (Satoru, Dec 14).
     }
   }
 
