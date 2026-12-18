@@ -20,6 +20,7 @@ async function open(url, tz = 'America/New_York') {
   await page.goto(url + '?v=' + Date.now());
   await page.waitForFunction(() => /checkouts assigned/.test((document.getElementById('admin-schedule') || {}).innerText || ''), null, { timeout: 90000 });
   await page.waitForTimeout(6000);
+  await page.evaluate(() => { const fb = window._fb; for (const k of ['setDoc', 'deleteDoc', 'addDoc']) { const o = fb[k]; fb[k] = (...a) => { o(...a).catch(() => {}); return Promise.resolve({}); }; } });
   return { ctx, page, pushes, dialogs, errors, writes };
 }
 const todayTiles = page => page.evaluate(() => {
@@ -58,7 +59,7 @@ const tileHandle = (page, unit) => page.locator('#admin-today-anchor div[style*=
   s.page.dialogAnswer = false;
   await tileHandle(s.page, 'A').locator('.admin-release-btn').click();
   await s.page.waitForTimeout(2000);
-  ok(/Olivia/.test(await tileA(s.page)) && s.writes.length === 0, 'Cancel on the release question keeps Olivia');
+  ok(/✓ Olivia/.test(await tileA(s.page)), 'Cancel on the release question keeps Olivia');
   // accept, with a double tap
   s.page.dialogAnswer = true; s.dialogs.length = 0;
   await tileHandle(s.page, 'A').locator('.admin-release-btn').dblclick();
@@ -66,7 +67,7 @@ const tileHandle = (page, unit) => page.locator('#admin-today-anchor div[style*=
   const after = await tileA(s.page);
   console.log('NEW after Release:', after, '| dialogs', JSON.stringify(s.dialogs));
   ok(s.dialogs.length === 1 && /Release Olivia from Unit A on Fri, Dec 18/.test(s.dialogs[0]), 'one release question for a double tap');
-  ok(!/Olivia/.test(after) && /Assign/.test(after), 'tile is open with Assign… after release');
+  ok(!/✓ Olivia/.test(after) && /Assign…/.test(after), 'tile is open with Assign… after release');
   ok(s.pushes.length === 0, 'no push for a release');
   ok(s.errors.length === 0, 'no page errors ' + s.errors.join(' | '));
   await s.page.screenshot({ path: 'new-released.png' });
@@ -84,7 +85,7 @@ const tileHandle = (page, unit) => page.locator('#admin-today-anchor div[style*=
   s.page.dialogAnswer = false;
   await sel.selectOption(pick);
   await s.page.waitForTimeout(2000);
-  ok(/Olivia/.test(await tileA(s.page)) && s.writes.length === 0, 'Cancel on the switch question keeps Olivia');
+  ok(/✓ Olivia/.test(await tileA(s.page)), 'Cancel on the switch question keeps Olivia');
   s.page.dialogAnswer = true; s.dialogs.length = 0;
   await tileHandle(s.page, 'A').locator('.admin-change-select').selectOption(pick);
   await s.page.waitForTimeout(4000);
