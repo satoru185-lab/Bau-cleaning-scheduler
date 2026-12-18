@@ -2708,10 +2708,21 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
           const options = adminCleanerNames.map(n =>
             `<option value="${n}" ${claim && claim.cleaner===n ? 'selected':''}>${n}</option>`
           ).join('');
+          // A claimed cleaning (today included) can be released or handed to another cleaner
+          const changeOpts = adminCleanerNames.filter(n => !claim || n !== claim.cleaner).map(n =>
+            `<option value="${n}">${n}</option>`
+          ).join('');
           assignHtml = claim
-            ? `<div style="margin-top:0.35rem;display:flex;align-items:center;gap:0.3rem;">
-                 <span style="color:var(--green);font-size:0.82rem;font-weight:700;">✓ ${claim.cleaner}</span>
-                 <button onclick="adminRemove('${key}')" style="font-size:0.6rem;color:var(--accent);border:none;background:none;cursor:pointer;padding:0;">✕</button>
+            ? `<div style="margin-top:0.35rem;">
+                 <div style="color:var(--green);font-size:0.82rem;font-weight:700;">✓ ${claim.cleaner}</div>
+                 <div style="display:flex;gap:0.25rem;align-items:center;margin-top:0.25rem;">
+                   ${changeOpts ? `<select class="admin-change-select" onchange="adminAssign('${key}','${dayKey(day)}','${unit}',this.value)"
+                     style="flex:1;min-width:0;font-family:'DM Mono',monospace;font-size:0.68rem;padding:0.2rem 0.25rem;border:1px solid ${cfg.border};border-radius:3px;background:white;cursor:pointer;">
+                     <option value="">Change to…</option>${changeOpts}
+                   </select>` : ''}
+                   <button class="admin-release-btn" onclick="adminRemove('${key}')"
+                     style="flex:0 0 auto;font-family:'DM Mono',monospace;font-size:0.68rem;padding:0.2rem 0.45rem;border:1px solid var(--accent);border-radius:3px;background:white;color:var(--accent);cursor:pointer;font-weight:600;">Release</button>
+                 </div>
                </div>`
             : adminCleanerNames.length > 0
               ? `<select onchange="adminAssign('${key}','${dayKey(day)}','${unit}',this.value)"
@@ -2774,12 +2785,38 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
 
 }
 
+// One admin change per cleaning at a time: a tap that fires more than once (seen on iPhone)
+// used to run the same remove six times.
+const _adminBusy = new Set();
+function _redrawAdmin() {
+  const c = document.getElementById('admin-schedule');
+  if (c) c.dispatchEvent(new Event('rerender'));
+}
+function _adminDateLabel(date) {
+  return new Date(date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
 window.adminAssign = async function(key, date, unit, cleanerName) {
   if (!cleanerName) return;
+  if (_adminBusy.has(key)) return;
+  _adminBusy.add(key);
+  try {
+    await _adminAssign(key, date, unit, cleanerName);
+  } finally {
+    _adminBusy.delete(key);
+  }
+};
+
+async function _adminAssign(key, date, unit, cleanerName) {
   const { doc, setDoc, getDoc } = window._fb;
   // Check if we're replacing someone (for the activity log)
   const existing = await getDoc(doc(db, 'claims', key));
   const previous = existing.exists() ? existing.data().cleaner : null;
+  if (previous && previous !== cleanerName &&
+      !confirm(`Switch Unit ${unit} on ${_adminDateLabel(date)} from ${previous} to ${cleanerName}?`)) {
+    _redrawAdmin(); // put the dropdown back
+    return;
+  }
   const checkinTime = existing.exists() ? (existing.data().checkinTime || '4:00 PM') : '4:00 PM';
   await setDoc(doc(db, 'claims', key), {
     cleaner: cleanerName, day: date, ...(await claimUnitFields(date, unit)),
@@ -2789,30 +2826,69 @@ window.adminAssign = async function(key, date, unit, cleanerName) {
   });
   const dateLabel = new Date(date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
   const adminName = (currentUser && currentUser.name) || 'Admin';
+  // Same-day change after the 9 AM reminder went out: offer a one-tap text to the new cleaner,
+  // worded like the morning reminder (in the app and as a button on the push)
+  const sameDay = previous !== cleanerName ? await sameDayTextPrompt(date, unit, cleanerName) : null;
+  const textButton = sameDay && sameDay.phone
+    ? { Actions: `view, Text ${cleanerName}, sms:${sameDay.phone}&body=${encodeURIComponent(sameDay.text)}, clear=true` }
+    : {};
   if (previous && previous !== cleanerName) {
-    notifySatoru(`📋 Unit ${unit} reassigned`, `${adminName} reassigned Unit ${unit} on ${dateLabel} from ${previous} to ${cleanerName}`, 'clipboard');
+    notifySatoru(`📋 Unit ${unit} reassigned`, `${adminName} reassigned Unit ${unit} on ${dateLabel} from ${previous} to ${cleanerName}`, 'clipboard', textButton);
   } else if (previous !== cleanerName) {
-    notifySatoru(`📋 Unit ${unit} assigned`, `${adminName} assigned Unit ${unit} on ${dateLabel} to ${cleanerName}`, 'clipboard');
+    notifySatoru(`📋 Unit ${unit} assigned`, `${adminName} assigned Unit ${unit} on ${dateLabel} to ${cleanerName}`, 'clipboard', textButton);
+  }
+  if (sameDay) {
+    showSmsPrompt(cleanerName, sameDay.phone, unit, dateLabel, sameDay.text,
+      `📋 <strong>${cleanerName}</strong> now has Unit ${unit} today`);
   }
   if (previous && previous !== cleanerName) {
     logActivity('admin_reassign', `Reassigned Unit ${unit} · ${dateLabel} — ${previous} → ${cleanerName}`, { unit, date, previous, cleaner: cleanerName });
   } else {
     logActivity('admin_assign', `Assigned ${cleanerName} to Unit ${unit} · ${dateLabel}`, { unit, date, cleaner: cleanerName });
   }
-};
+}
+
+// Text for a cleaner who takes over a cleaning today, after the 9 AM reminder (null otherwise)
+async function sameDayTextPrompt(date, unit, cleanerName) {
+  if (date !== nyDateKey()) return null;
+  const nyHour = Number(new Date().toLocaleString('en-US', { timeZone: 'America/New_York', hour: 'numeric', hour12: false }));
+  if (nyHour < 9) return null; // the 9 AM reminder will include this cleaning
+  let phone = '';
+  try {
+    const { doc, getDoc } = window._fb;
+    const snap = await getDoc(doc(db, 'cleaners', cleanerName.toLowerCase()));
+    phone = snap.exists() ? String(snap.data().phone || '').replace(/\D/g, '') : '';
+  } catch (e) { /* no phone: the banner still shows */ }
+  const doneBy = checkinTimes[`${date}_${unit}_ci`] || DEFAULT_CHECKIN;
+  const text = `Hi ${cleanerName}! You're now cleaning Unit ${unit} today, done by ${doneBy}. ` +
+               `Checkout is at 11 AM. What time are you planning to arrive?`;
+  return { phone, text };
+}
 
 window.adminRemove = async function(key) {
+  if (_adminBusy.has(key)) return;
+  _adminBusy.add(key);
+  try {
+    await _adminRemove(key);
+  } finally {
+    _adminBusy.delete(key);
+  }
+};
+
+async function _adminRemove(key) {
   const { doc, deleteDoc, getDoc } = window._fb;
   const existing = await getDoc(doc(db, 'claims', key));
-  const cleaner = existing.exists() ? existing.data().cleaner : null;
-  const date = existing.exists() ? claimDateOf(existing.data(), key) : null;
-  const unit = existing.exists() ? claimUnitOf(existing.data(), key) : null;
+  if (!existing.exists()) { _redrawAdmin(); return; }
+  const cleaner = existing.data().cleaner || null;
+  const date = claimDateOf(existing.data(), key);
+  const unit = claimUnitOf(existing.data(), key);
+  if (!confirm(`Release ${cleaner || 'the cleaner'} from Unit ${unit} on ${_adminDateLabel(date)}? The cleaning will be open again.`)) return;
   await deleteDoc(doc(db, 'claims', key));
   if (cleaner && date && unit) {
     const dateLabel = new Date(date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
     logActivity('admin_remove', `Removed ${cleaner} from Unit ${unit} · ${dateLabel}`, { unit, date, cleaner });
   }
-};
+}
 
 // ── Staging ───────────────────────────────────────────────
 window.markStaged = async function(histKey, date, unit) {
@@ -4139,7 +4215,7 @@ async function notifyCleaner(ntfyTopic, title, body, tags = 'bell') {
 }
 
 // Show an in-app SMS prompt banner for Satoru when a cleaner is auto-assigned
-function showSmsPrompt(cleanerName, cleanerPhone, unit, dateLabel, smsBody) {
+function showSmsPrompt(cleanerName, cleanerPhone, unit, dateLabel, smsBody, headline) {
   // Remove any existing prompt
   const existing = document.getElementById('sms-prompt-banner');
   if (existing) existing.remove();
@@ -4155,7 +4231,7 @@ function showSmsPrompt(cleanerName, cleanerPhone, unit, dateLabel, smsBody) {
 
   const msg = document.createElement('span');
   msg.style.cssText = 'flex: 1; font-size: 15px; line-height: 1.4;';
-  msg.innerHTML = `🤖 <strong>${cleanerName}</strong> auto-confirmed for Unit ${unit} · ${dateLabel}`;
+  msg.innerHTML = headline || `🤖 <strong>${cleanerName}</strong> auto-confirmed for Unit ${unit} · ${dateLabel}`;
   banner.appendChild(msg);
 
   const actions = document.createElement('div');
