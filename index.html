@@ -773,7 +773,7 @@ const TRANSLATIONS = {
     claimed: '✓ Claimed', assigned: '✓ Assigned', release: 'Release',
     taken: 'Taken', tbdTaken: 'TBD taken', unavailable: 'Unavailable',
     claim: 'Claim', checklist: 'Checklist', resume: 'Resume', inProgress: 'In progress',
-    openChecklist: 'Open cleaning checklist →', doneBy: 'Done by',
+    openChecklist: 'Open cleaning checklist →', doneBy: 'Done by', earlyCheckin: 'early check-in',
     tbdTitle: 'TBD — Not booked yet', claimIfAvailable: 'Claim if Available',
     onWaitlist: '✓ On waitlist', cancel: 'Cancel',
     allDone: 'All done!', unitReady: (u) => `Unit ${u} is clean and ready for check-in.`,
@@ -833,7 +833,7 @@ const TRANSLATIONS = {
     claimed: '✓ Reclamado', assigned: '✓ Asignado', release: 'Liberar',
     taken: 'Ocupado', tbdTaken: 'TBD ocupado', unavailable: 'No disponible',
     claim: 'Reclamar', checklist: 'Lista', resume: 'Continuar', inProgress: 'En progreso',
-    openChecklist: 'Abrir lista de limpieza →', doneBy: 'Listo antes de',
+    openChecklist: 'Abrir lista de limpieza →', doneBy: 'Listo antes de', earlyCheckin: 'entrada temprana',
     tbdTitle: 'Por definir — Sin reserva', claimIfAvailable: 'Reclamar si se confirma',
     onWaitlist: '✓ En lista de espera', cancel: 'Cancelar',
     allDone: '¡Todo listo!', unitReady: (u) => `La unidad ${u} está limpia y lista para el check-in.`,
@@ -1420,7 +1420,7 @@ function stagingUnitLabel(item) {
   return item.stageUnits.length === 2 ? 'Units A and B (Unit E)' : `Unit ${item.stageUnits[0]} (Unit E)`;
 }
 function stagingDoneBy(item) {
-  return checkinTimes[`${item.key}_ci`] || DEFAULT_CHECKIN;
+  return ciTime(`${item.key}_ci`);
 }
 // Notes under a staging task: what to do, Unit E bed setup, extra linens for 3+ guests
 function stagingNotesHtml(item, size = '0.72rem') {
@@ -2125,7 +2125,7 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
       const isClaimed = claim && !isMe;
       const isDone = completedKeys.has(histKey);
       const nightLabel = (nights && (access === 'full' || access === 'standard')) ? `${nights} night${nights===1?'':'s'}` : '';
-      const doneBy = checkinTimes[ciKey] || DEFAULT_CHECKIN;
+      const doneBy = ciTime(ciKey);
 
       const slotEl = document.createElement('div');
       slotEl.className = `slot ${isDone ? 'claimed-mine' : isMe ? 'claimed-mine' : isClaimed ? 'claimed-other' : 'unclaimed'}`;
@@ -2159,7 +2159,7 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
           linenNote = `<div style="font-size:0.68rem;color:#8a5020;margin-top:0.2rem;">🛏 Leave out extra linens (sofa bed)</div>`;
         }
       }
-      const sublabel = nightLabel + ((isMe && !isDone) ? ` · ${t('doneBy')} ${doneBy}` : '');
+      const sublabel = nightLabel + ((isMe && !isDone) ? ` · ${t('doneBy')} ${doneBy}${earlyMark(doneBy)}` : '');
       slotEl.innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:0.5rem;">
           <span class="slot-unit">Unit ${unit}${eToday && unit !== 'E' ? ' <span style="font-size:0.65rem;opacity:0.8;">→ E</span>' : ''}</span>
@@ -2187,7 +2187,7 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
       slotEl.innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:0.5rem;">
           <span class="slot-unit" style="color:#2a5040;">${stagingUnitLabel(item)}</span>
-          <span class="slot-label" style="flex:1;color:#2a5040;">🏠 ${t('stageTitle')} · ${t('doneBy')} ${stagingDoneBy(item)}</span>
+          <span class="slot-label" style="flex:1;color:#2a5040;">🏠 ${t('stageTitle')} · ${t('doneBy')} ${stagingDoneBy(item)}${earlyMark(stagingDoneBy(item))}</span>
           <span style="flex-shrink:0;">${right}</span>
         </div>
         ${stagingNotesHtml(item, '0.68rem')}`;
@@ -2881,18 +2881,23 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
       // Check-in time dropdown (shown on checkin and both tiles)
       let checkinHtml = '';
       if (isCheckin) {
-        const curTime = checkinTimes[ciKey] || DEFAULT_CHECKIN;
-        const timeOpts = CHECKIN_TIMES.map(t =>
-          `<option value="${t}" ${t===curTime?'selected':''}>${t}</option>`
+        const ciSrc = ciTimeSource(ciKey);
+        const curTime = ciSrc.time;
+        const timeList = CHECKIN_TIMES.includes(curTime) ? CHECKIN_TIMES : [...CHECKIN_TIMES, curTime].sort((a, b) => timeToMin(a) - timeToMin(b));
+        const timeOpts = timeList.map(t =>
+          `<option value="${t}" ${t===curTime?'selected':''}>${t}${isEarlyCheckin(t) ? ' ⚡' : ''}</option>`
         ).join('');
+        const srcNote = ciSrc.src === 'airbnb' ? ' <span style="opacity:0.75;">(from Airbnb email)</span>'
+          : ciSrc.src === 'manual' ? ' <span style="opacity:0.75;">(set by you)</span>' : '';
+        const earlyNote = isEarlyCheckin(curTime) ? ' <span style="color:#b35900;font-weight:700;">⚡ Early</span>' : '';
         const guestOpts = `<option value="" ${!guests?'selected':''}>👥 ?</option>` + GUEST_OPTIONS.map(n =>
           `<option value="${n}" ${n===guests?'selected':''}>👥 ${n}</option>`
         ).join('');
         checkinHtml = `<div style="margin-top:0.3rem;">
-          <span style="font-size:0.65rem;color:${cfg.color};opacity:0.8;">Check-in: </span>
+          <span style="font-size:0.65rem;color:${cfg.color};"><span style="opacity:0.8;">Check-in</span>${earlyNote}${srcNote}</span>
           <div style="display:flex;gap:0.25rem;align-items:center;margin-top:0.15rem;">
             <select onchange="setCheckinTime('${ciKey}','${dayKey(day)}','${unit}',this.value)"
-              style="flex:1;min-width:0;font-family:'DM Mono',monospace;font-size:0.68rem;padding:0.15rem 0.25rem;border:1px solid ${cfg.border};border-radius:3px;background:white;cursor:pointer;">
+              style="flex:1;min-width:0;font-family:'DM Mono',monospace;font-size:0.68rem;padding:0.15rem 0.25rem;border:${isEarlyCheckin(curTime) ? '2px solid #d9822b' : `1px solid ${cfg.border}`};border-radius:3px;background:white;cursor:pointer;">
               ${timeOpts}
             </select>
             <select onchange="setCheckinGuests('${ciKey}','${dayKey(day)}','${unit}',this.value)" title="Guests"
@@ -3099,13 +3104,13 @@ async function sameDayTextPrompt(date, unit, cleanerName) {
     const snap = await getDoc(doc(db, 'cleaners', cleanerName.toLowerCase()));
     phone = snap.exists() ? String(snap.data().phone || '').replace(/\D/g, '') : '';
   } catch (e) { /* no phone: the banner still shows */ }
-  const doneBy = checkinTimes[`${date}_${unit}_ci`] || DEFAULT_CHECKIN;
+  const doneBy = ciTime(`${date}_${unit}_ci`);
   let eNote = '';
   try {
     const e = withUnitE(await fetchAllICals(), new Date(date + 'T00:00:00'), { unit });
     if (e.eToday) eNote = ` Unit E (A and B together) checks in today, so please set up the Unit B living room as 2 single beds.`;
   } catch (e) { /* calendar unreadable: plain text */ }
-  const text = `Hi ${cleanerName}! You're now cleaning Unit ${unit} today, done by ${doneBy}. ` +
+  const text = `Hi ${cleanerName}! You're now cleaning Unit ${unit} today, done by ${doneBy}${isEarlyCheckin(doneBy) ? ' (early check-in)' : ''}. ` +
                `Checkout is at 11 AM.${eNote} What time are you planning to arrive?`;
   return { phone, text };
 }
@@ -3215,8 +3220,50 @@ function stagingSentence(item, checkinTime, alsoCleaning) {
 }
 
 // ── Check-in time management ──────────────────────────────
-const CHECKIN_TIMES = ['12:00 PM','1:00 PM','2:00 PM','3:00 PM','4:00 PM','5:00 PM','6:00 PM'];
+// 10:00 AM to 6:00 PM in half hours (early check-ins can be late morning)
+const CHECKIN_TIMES = ['10:00 AM','10:30 AM','11:00 AM','11:30 AM','12:00 PM','12:30 PM','1:00 PM','1:30 PM','2:00 PM','2:30 PM',
+  '3:00 PM','3:30 PM','4:00 PM','4:30 PM','5:00 PM','5:30 PM','6:00 PM'];
 const DEFAULT_CHECKIN = '4:00 PM';
+
+// '1:30 PM' -> minutes after midnight (null if unreadable)
+function timeToMin(t) {
+  const m = String(t || '').trim().match(/^(\d{1,2})(?::(\d{2}))?\s*([AP])\.?M\.?$/i);
+  if (!m) return null;
+  let h = +m[1] % 12; if (/p/i.test(m[3])) h += 12;
+  return h * 60 + (+m[2] || 0);
+}
+// Earlier than the usual 4:00 PM: cleaners need to be done sooner
+function isEarlyCheckin(t) {
+  const a = timeToMin(t), b = timeToMin(DEFAULT_CHECKIN);
+  return a != null && b != null && a < b;
+}
+function earlyMark(time) {
+  return isEarlyCheckin(time) ? ` <span style="color:#b35900;font-weight:700;white-space:nowrap;">⚡ ${t('earlyCheckin')}</span>` : '';
+}
+
+// Check-in time from Airbnb's emails (Gmail sync script saves it on checkins/res_<code>),
+// matched to the stay that starts that day by the code in the calendar feed.
+function autoCheckinTime(date, unit) {
+  const evs = (_icalCache && _icalCache[unit]) || [];
+  for (const ev of evs) {
+    if (ev.code && reservationTimes[ev.code] && dayKey(ev.start) === date) return reservationTimes[ev.code];
+  }
+  return null;
+}
+// Check-in time for a key like '2026-12-26_F_ci': the time set on the admin Schedule wins,
+// then the time from Airbnb's emails, then 4:00 PM. A or B on a Unit E check-in day uses Unit E's.
+function ciTimeSource(key) {
+  const [date, unit] = key.split('_');
+  if (checkinTimes[key]) return { time: checkinTimes[key], src: 'manual' };
+  const auto = autoCheckinTime(date, unit);
+  if (auto) return { time: auto, src: 'airbnb' };
+  if (unit === 'A' || unit === 'B') {
+    const e = ciTimeSource(`${date}_E_ci`);
+    if (e.src !== 'default') return e;
+  }
+  return { time: DEFAULT_CHECKIN, src: 'default' };
+}
+function ciTime(key) { return ciTimeSource(key).time; }
 
 // checkinTimes cache: key → time (loaded from Firestore checkins collection)
 let checkinTimes = {};
@@ -3224,6 +3271,8 @@ let checkinTimes = {};
 let checkinGuests = {};
 // reservationGuests cache: Airbnb confirmation code → guest count (written by the Gmail sync script)
 let reservationGuests = {};
+// reservationTimes cache: Airbnb confirmation code → check-in time read from Airbnb's emails (same script)
+let reservationTimes = {};
 const GUEST_OPTIONS = [1,2,3,4,5,6];
 
 async function loadCheckinTimes() {
@@ -3231,7 +3280,11 @@ async function loadCheckinTimes() {
   const snap = await getDocs(collection(db, 'checkins'));
   snap.forEach(d => {
     const data = d.data();
-    if (d.id.startsWith('res_')) { if (data.guests) reservationGuests[d.id.slice(4)] = parseInt(data.guests); return; }
+    if (d.id.startsWith('res_')) {
+      if (data.guests) reservationGuests[d.id.slice(4)] = parseInt(data.guests);
+      if (data.checkinTime && timeToMin(data.checkinTime) != null) reservationTimes[d.id.slice(4)] = data.checkinTime;
+      return;
+    }
     if (data.time) checkinTimes[d.id] = data.time;
     if (data.guests) checkinGuests[d.id] = data.guests;
   });
@@ -3250,16 +3303,73 @@ window.setCheckinGuests = async function(key, date, unit, val) {
 };
 
 window.setCheckinTime = async function(key, date, unit, time) {
-  const { doc, setDoc } = window._fb;
+  const { doc, setDoc, getDoc } = window._fb;
+  const before = ciTime(key);
   checkinTimes[key] = time;
   await setDoc(doc(db, 'checkins', key), { date, unit, time }, { merge: true });
-  // Also update any existing claim for this slot
-  const { getDoc } = window._fb;
-  const claimSnap = await getDoc(doc(db, 'claims', key));
+  // Also update any existing claim for this slot (claims are keyed without the _ci)
+  const claimKey = `${date}_${unit}`;
+  const claimSnap = await getDoc(doc(db, 'claims', claimKey));
   if (claimSnap.exists()) {
-    await setDoc(doc(db, 'claims', key), { ...claimSnap.data(), checkinTime: time });
+    await setDoc(doc(db, 'claims', claimKey), { ...claimSnap.data(), checkinTime: time });
   }
+  if (before !== time) {
+    const dateLabel = new Date(date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    logActivity('admin_checkin_time', `Check-in time Unit ${unit} · ${dateLabel} — ${before} → ${time}`, { unit, date, before, time });
+    try { await checkinChangeTextPrompt(date, unit, time); } catch (e) { console.warn('Check-in change prompt failed:', e.message); }
+  }
+  _redrawAdmin();
 };
+
+// Check-in time changed for today after the 9 AM reminder went out: the cleaner (or stager) of
+// that unit already has the old time, so offer a one-tap text (banner here + button on the push).
+// Nothing is sent to anyone without Satoru tapping it.
+async function checkinChangeTextPrompt(date, unit, time) {
+  if (date !== nyDateKey()) return;
+  const nyHour = Number(new Date().toLocaleString('en-US', { timeZone: 'America/New_York', hour: 'numeric', hour12: false }));
+  if (nyHour < 9) return; // the 9 AM reminder will carry the new time
+  const { doc, getDoc, collection, getDocs } = window._fb;
+  const units = unit === 'E' ? ['E', 'A', 'B'] : [unit];
+  const who = {}; // cleaner -> 'clean' | 'stage'
+  for (const u of units) {
+    const snap = await getDoc(doc(db, 'claims', `${date}_${u}`));
+    if (snap.exists() && snap.data().cleaner) who[snap.data().cleaner] = 'clean';
+  }
+  if (!Object.keys(who).length) {
+    // No cleaning of this unit today: whoever stages it
+    try {
+      const icals = await fetchAllICals();
+      const day = new Date(date + 'T00:00:00');
+      const item = stagingNeedsOn(icals, day).find(it => it.unit === unit);
+      if (item) {
+        const claimsToday = {};
+        const pseudoCheckouts = [];
+        (await getDocs(collection(db, 'claims'))).forEach(d => {
+          if (d.id.split('_')[0] === date && d.data().cleaner) { claimsToday[d.id] = d.data(); pseudoCheckouts.push({ unit: d.id.split('_')[1] }); }
+        });
+        const s = stagerFor(item, day, pseudoCheckouts, claimsToday);
+        if (s && s.cleaner) who[s.cleaner] = 'stage';
+      }
+    } catch (e) { /* calendar unreadable: no stager prompt */ }
+  }
+  const unitLabel = unit === 'E' ? 'Unit E (A and B together)' : `Unit ${unit}`;
+  let first = true;
+  for (const [name, role] of Object.entries(who)) {
+    let phone = '';
+    try {
+      const snap = await getDoc(doc(db, 'cleaners', name.toLowerCase()));
+      phone = snap.exists() ? String(snap.data().phone || '').replace(/\D/g, '') : '';
+    } catch (e) { /* no phone */ }
+    const early = isEarlyCheckin(time) ? 'early ' : '';
+    const text = role === 'clean'
+      ? `Hi ${name}! Update for today: the guest in ${unitLabel} is now checking in ${early}at ${time}, so please have it done by then. Thank you!`
+      : `Hi ${name}! Update for today: the guest in ${unitLabel} is now checking in ${early}at ${time}, so please stage it before then. Thank you!`;
+    const textButton = phone ? { Actions: `view, Text ${name}, sms:${phone}&body=${encodeURIComponent(text)}, clear=true` } : {};
+    notifySatoru(`🕐 Unit ${unit} check-in now ${time}`, `${name} has the old time from this morning's text. Tap to text the new time.`, 'clock', textButton);
+    if (first) showSmsPrompt(name, phone, unit, 'today', text, `🕐 <strong>${name}</strong> has the old check-in time for ${unitLabel}`);
+    first = false;
+  }
+}
 
 // ── Admin — tabs ──────────────────────────────────────────
 window.showAdminTab = function(tab) {
@@ -4290,9 +4400,9 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
       const { day, unit, nights, guests, combinedE, eToday } = slot;
       const nightLabel = (nights && _acc === 'full') ? ` · ${nights} night${nights===1?'':'s'}` : '';
       const ciKey = `${dayKey(day)}_${unit}_ci`;
-      const doneBy = checkinTimes[ciKey] || DEFAULT_CHECKIN;
+      const doneBy = ciTime(ciKey);
       const unitDisplay = eToday && unit !== 'E' ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
-      const guestLine = guests ? `<div style="font-size:0.82rem;color:#2a5a8c;margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in · by ${doneBy}</div>` : '';
+      const guestLine = guests ? `<div style="font-size:0.82rem;color:#2a5a8c;margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in · by ${doneBy}${earlyMark(doneBy)}</div>` : '';
       const coverSrc = (UNIT_CHECKLISTS[unit]||{}).coverPhoto || '';
       const coverHtml = coverSrc ? `<img src="${coverSrc}" style="width:72px;height:72px;object-fit:cover;border-radius:8px;flex-shrink:0;border:2px solid rgba(255,255,255,0.6);" />` : '';
       const card = document.createElement('div');
@@ -4302,7 +4412,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
           <div style="flex:1;min-width:0;">
             <div class="next-clean-label">${todaySlots.length > 1 ? `Today's clean` : t('nextClean')}</div>
             <div class="next-clean-date">${t('today')}</div>
-            <div class="next-clean-unit">${unitDisplay}${nightLabel}${guests ? '' : ' · ' + t('doneBy') + ' ' + doneBy}</div>
+            <div class="next-clean-unit">${unitDisplay}${nightLabel}${guests ? '' : ' · ' + t('doneBy') + ' ' + doneBy + earlyMark(doneBy)}</div>
             ${guestLine}
           </div>
           ${coverHtml}
@@ -4333,9 +4443,9 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
       const { day, unit, nights, guests, combinedE, eToday } = slot;
       const nightLabel = (nights && _acc === 'full') ? ` · ${nights} night${nights===1?'':'s'}` : '';
       const ciKey = `${dayKey(day)}_${unit}_ci`;
-      const doneBy = checkinTimes[ciKey] || DEFAULT_CHECKIN;
+      const doneBy = ciTime(ciKey);
       const unitDisplay = eToday && unit !== 'E' ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
-      const guestLine = guests ? `<div style="font-size:0.82rem;color:#2a5a8c;margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in · by ${doneBy}</div>` : '';
+      const guestLine = guests ? `<div style="font-size:0.82rem;color:#2a5a8c;margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in · by ${doneBy}${earlyMark(doneBy)}</div>` : '';
       const coverSrc = (UNIT_CHECKLISTS[unit]||{}).coverPhoto || '';
       const coverHtml = coverSrc ? `<img src="${coverSrc}" style="width:72px;height:72px;object-fit:cover;border-radius:8px;flex-shrink:0;border:2px solid rgba(255,255,255,0.6);" />` : '';
       const card = document.createElement('div');
@@ -4345,7 +4455,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
           <div style="flex:1;min-width:0;">
             <div class="next-clean-label">${t('nextClean')}</div>
             <div class="next-clean-date">${dateLabel}</div>
-            <div class="next-clean-unit">${unitDisplay}${nightLabel}${guests ? '' : ' · ' + t('doneBy') + ' ' + doneBy}</div>
+            <div class="next-clean-unit">${unitDisplay}${nightLabel}${guests ? '' : ' · ' + t('doneBy') + ' ' + doneBy + earlyMark(doneBy)}</div>
             ${guestLine}
           </div>
           ${coverHtml}
@@ -4792,7 +4902,7 @@ async function showClStagingHint(unit, date) {
 
     // Look up check-in time from cache (Unit E's own time when E checks in today)
     const ciKey = `${date}_${eSlot.eToday ? 'E' : unit}_ci`;
-    const checkinTime = checkinTimes[ciKey] || checkinTimes[`${date}_${unit}_ci`] || DEFAULT_CHECKIN;
+    const checkinTime = ciTime(ciKey);
 
     if (hasCheckin) {
       // Big headline: unit + guest count + time
@@ -4802,7 +4912,7 @@ async function showClStagingHint(unit, date) {
       const headline = `
         <div style="font-size:1rem;font-weight:700;margin-bottom:0.3rem;">📋 ${eSlot.eToday && unit !== 'E' ? `Unit E (A+B together) — Check-in today · you're cleaning Unit ${unit}` : `Unit ${unit} — Check-in today`}</div>
         <div style="font-size:0.95rem;margin-bottom:0.1rem;">
-          ${guestCount}${guests ? ' &nbsp;·&nbsp; ' : ''}🕐 Check-in at <strong>${checkinTime}</strong>
+          ${guestCount}${guests ? ' &nbsp;·&nbsp; ' : ''}🕐 Check-in at <strong>${checkinTime}</strong>${earlyMark(checkinTime)}
         </div>`;
 
       // Extra linen + towel reminder for 3+ guests in A, C, F
@@ -5440,7 +5550,7 @@ function loadAdminActivity() {
       content.innerHTML = '<div style="color:var(--muted);font-size:0.8rem;padding:1rem 0;">No activity yet.</div>';
       return;
     }
-    const ICONS = { claim:'📋', unclaim:'↩️', complete:'✅', payment_request:'💵', paid:'💚', tbd_claim:'⏳', tbd_cancel:'❌', admin_assign:'🔧', admin_reassign:'🔄', admin_remove:'🗑️', auto_assign:'🤖', new_booking:'🏡', start:'🧹', rating:'⭐', staged:'🏠', default:'🔔' };
+    const ICONS = { claim:'📋', unclaim:'↩️', complete:'✅', payment_request:'💵', paid:'💚', tbd_claim:'⏳', tbd_cancel:'❌', admin_assign:'🔧', admin_reassign:'🔄', admin_remove:'🗑️', admin_checkin_time:'🕐', auto_assign:'🤖', new_booking:'🏡', start:'🧹', rating:'⭐', staged:'🏠', default:'🔔' };
     snap.forEach(d => {
       const r = d.data();
       const icon = ICONS[r.type] || ICONS.default;
