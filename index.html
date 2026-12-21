@@ -1308,7 +1308,8 @@ function claimUnitOf(c, id) {
 
 // Unit E is A and B booked as one. When the next guest to check in after a cleaning of A, B or E
 // is a Unit E booking, the cleaner sets it up for E: the Unit B living room becomes 2 single beds,
-// and on the day E checks in the cleaning uses the Unit E checklist.
+// and on the day E checks in the cleaning uses the Unit E checklist. A Unit E checkout followed by a
+// plain A or B check-in uses that unit's own checklist (Satoru, Dec 21).
 // Returns that Unit E check-in day (Date), or null.
 function unitECheckinAfter(icals, day, unit) {
   if (unit !== 'A' && unit !== 'B' && unit !== 'E') return null;
@@ -1725,8 +1726,9 @@ async function getCheckoutSlots() {
         }
       } else {
         // E checkout only: show A and B as individual cleaning slots (stage each unit)
-        if (!checkouts.find(c=>c.unit==='A')) checkouts.push({ unit: 'A', nights: eNights, guests: guestsFor(day, 'A', eGuests), combinedE: true });
-        if (!checkouts.find(c=>c.unit==='B')) checkouts.push({ unit: 'B', nights: eNights, guests: guestsFor(day, 'B', eGuests), combinedE: true });
+        // Guest count is whoever checks in to A or B (a Unit E check-in is handled in withUnitE)
+        if (!checkouts.find(c=>c.unit==='A')) checkouts.push({ unit: 'A', nights: eNights, guests: guestsFor(day, 'A', getGuests(icals['A']||[], day)), combinedE: true });
+        if (!checkouts.find(c=>c.unit==='B')) checkouts.push({ unit: 'B', nights: eNights, guests: guestsFor(day, 'B', getGuests(icals['B']||[], day)), combinedE: true });
       }
     }
 
@@ -2036,7 +2038,7 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
       if (guests && !linenNote) {
         if (unit === 'F' && guests >= 3) {
           linenNote = `<div style="font-size:0.68rem;color:#8a5020;margin-top:0.2rem;">🛏 Leave out extra linens (air mattress)</div>`;
-        } else if (unit === 'A' && guests >= 3 && !combinedE) {
+        } else if (unit === 'A' && guests >= 3) {
           linenNote = `<div style="font-size:0.68rem;color:#8a5020;margin-top:0.2rem;">🛏 Leave out extra linens (air mattress)</div>`;
         } else if (unit === 'C' && guests >= 3) {
           linenNote = `<div style="font-size:0.68rem;color:#8a5020;margin-top:0.2rem;">🛏 Leave out extra linens (sofa bed)</div>`;
@@ -3974,7 +3976,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
       || (isAB && (eStatus === 'checkout' || eStatus === 'both'));
     if (!isValidCheckout) continue; // stale claim — booking cancelled
     const nights = getNights(icals[unit]||[], day) || (isAB ? getNights(icals['E']||[], day) : null);
-    const icalGuests = getGuests(icals[unit]||[], day) || (isAB ? getGuests(icals['E']||[], day) : null);
+    const icalGuests = getGuests(icals[unit]||[], day);
     const combinedE = isAB && (eStatus === 'checkout' || eStatus === 'both') && !icalStatus;
     mySlots.push(withUnitE(icals, day, { day, unit, nights, guests: guestsFor(day, unit, icalGuests), key, combinedE }));
   }
@@ -4007,7 +4009,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
       const nightLabel = (nights && _acc === 'full') ? ` · ${nights} night${nights===1?'':'s'}` : '';
       const ciKey = `${dayKey(day)}_${unit}_ci`;
       const doneBy = checkinTimes[ciKey] || DEFAULT_CHECKIN;
-      const unitDisplay = (combinedE || eToday) && unit !== 'E' ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
+      const unitDisplay = eToday && unit !== 'E' ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
       const guestLine = guests ? `<div style="font-size:0.82rem;color:#2a5a8c;margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in · by ${doneBy}</div>` : '';
       const coverSrc = (UNIT_CHECKLISTS[unit]||{}).coverPhoto || '';
       const coverHtml = coverSrc ? `<img src="${coverSrc}" style="width:72px;height:72px;object-fit:cover;border-radius:8px;flex-shrink:0;border:2px solid rgba(255,255,255,0.6);" />` : '';
@@ -4024,7 +4026,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
           ${coverHtml}
         </div>
         ${unitENoteHtml(slot) || linenWarning(unit, guests)}
-        <button class="open-checklist" onclick="openChecklist('${unit}','${dayKey(day)}','${nights||0}','${guests||0}','${(combinedE || eToday)?'E':''}')">
+        <button class="open-checklist" onclick="openChecklist('${unit}','${dayKey(day)}','${nights||0}','${guests||0}','${eToday?'E':''}')">
           ${t('openChecklist')}
         </button>`;
       area.appendChild(card);
@@ -4048,7 +4050,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
       const nightLabel = (nights && _acc === 'full') ? ` · ${nights} night${nights===1?'':'s'}` : '';
       const ciKey = `${dayKey(day)}_${unit}_ci`;
       const doneBy = checkinTimes[ciKey] || DEFAULT_CHECKIN;
-      const unitDisplay = (combinedE || eToday) && unit !== 'E' ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
+      const unitDisplay = eToday && unit !== 'E' ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
       const guestLine = guests ? `<div style="font-size:0.82rem;color:#2a5a8c;margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in · by ${doneBy}</div>` : '';
       const coverSrc = (UNIT_CHECKLISTS[unit]||{}).coverPhoto || '';
       const coverHtml = coverSrc ? `<img src="${coverSrc}" style="width:72px;height:72px;object-fit:cover;border-radius:8px;flex-shrink:0;border:2px solid rgba(255,255,255,0.6);" />` : '';
@@ -4086,7 +4088,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
     row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:0.5rem 0;border-bottom:1px solid var(--border);';
     const dateLabel = formatDay(day);
     const nightLabel = (nights && _acc === 'full') ? `<span style="color:var(--muted);font-size:0.72rem;"> · ${nights}n</span>` : '';
-    const unitLabel = (combinedE || eToday) && unit !== 'E' ? `Unit ${unit} <span style="color:var(--muted);font-size:0.7rem;">(Unit E)</span>` : `Unit ${unit}`;
+    const unitLabel = eToday && unit !== 'E' ? `Unit ${unit} <span style="color:var(--muted);font-size:0.7rem;">(Unit E)</span>` : `Unit ${unit}`;
     const eLine = eCheckin ? `<div style="font-size:0.7rem;color:#7a5700;margin-top:0.15rem;">🛏 ${unitEHeadline(upSlot)}: ${t('unitESetup')}</div>` : '';
     row.innerHTML = `<span>${dateLabel} — ${unitLabel}${nightLabel}${eLine}</span>
       <button disabled title="Only available on the day of the clean"
