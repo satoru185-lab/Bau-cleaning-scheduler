@@ -1,0 +1,17 @@
+name: Temporary check of check-in times
+on:
+  push:
+    branches: [verify-checkin-times]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm i --no-save playwright@1.49.0 http-server@14 && npx playwright install --with-deps chromium
+      - run: (npx http-server -p 8080 -c-1 -s . &) && sleep 3
+      - run: node .github/e2e/verify-checkin-times.mjs ${{ contains(github.event.head_commit.message, '[live]') && 'https://satoru185-lab.github.io/Bau-cleaning-scheduler/' || 'http://localhost:8080/' }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens
+          path: '*.png'

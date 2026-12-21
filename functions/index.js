@@ -58,7 +58,9 @@ function parseICal(text) {
     const parseDate = s => new Date(
       `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)}T12:00:00`
     );
-    events.push({ start: parseDate(dtstart), end: parseDate(dtend) });
+    // Airbnb confirmation code from the reservation link (matched to the Gmail sync's res_<code> docs)
+    const code = block.replace(/\r?\n[ \t]/g, '').match(/reservations\/details\/([A-Z0-9]{8,12})/)?.[1] || null;
+    events.push({ start: parseDate(dtstart), end: parseDate(dtend), code });
   }
   return events;
 }
@@ -362,11 +364,23 @@ function unitList(units) {
 // (done by 3:00 PM) today". Done-by is the unit's check-in time set in the
 // app's admin schedule, or 4:00 PM, the same default the app shows cleaners.
 const DEFAULT_DONE_BY = '4:00 PM';
+// '1:30 PM' -> minutes after midnight (null if unreadable). Same as timeToMin in index.html.
+function timeToMin(t) {
+  const m = String(t || '').trim().match(/^(\d{1,2})(?::(\d{2}))?\s*([AP])\.?M\.?$/i);
+  if (!m) return null;
+  let h = +m[1] % 12; if (/p/i.test(m[3])) h += 12;
+  return h * 60 + (+m[2] || 0);
+}
+// Earlier than the usual 4:00 PM (Satoru gave the guest early check-in)
+function isEarlyCheckin(t) {
+  const a = timeToMin(t), b = timeToMin(DEFAULT_DONE_BY);
+  return a != null && b != null && a < b;
+}
 function cleaningPhrase(units, doneByOf) {
   const u = [...units].sort();
   const times = u.map(x => doneByOf(x) || DEFAULT_DONE_BY);
-  if (times.every(t => t === times[0])) return `${unitList(u)} today, done by ${times[0]}`;
-  const parts = u.map((x, i) => `Unit ${x} (done by ${times[i]})`);
+  if (times.every(t => t === times[0])) return `${unitList(u)} today, done by ${times[0]}${isEarlyCheckin(times[0]) ? ' (early check-in)' : ''}`;
+  const parts = u.map((x, i) => `Unit ${x} (done by ${times[i]}${isEarlyCheckin(times[i]) ? ', early check-in' : ''})`);
   return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]} today`;
 }
 
@@ -497,9 +511,20 @@ async function runMorningReminder(icals) {
   }
 
   const checkinTime = {};
+  const resTime = {}; // Airbnb code -> check-in time read from Airbnb's emails (Gmail sync script)
   const checkinSnap = await db.collection('checkins').get();
-  checkinSnap.forEach(d => { if (d.data().time) checkinTime[d.id] = d.data().time; });
-  const doneByOf = unit => checkinTime[`${todayKey}_${unit}_ci`];
+  checkinSnap.forEach(d => {
+    const data = d.data();
+    if (d.id.startsWith('res_')) { if (timeToMin(data.checkinTime) != null) resTime[d.id.slice(4)] = data.checkinTime; return; }
+    if (data.time) checkinTime[d.id] = data.time;
+  });
+  // Time set on the admin Schedule wins, then Airbnb's email, then (A/B) Unit E's. Same order as ciTimeSource in index.html.
+  const autoOf = unit => {
+    const ev = (icals[unit] || []).find(e => e.code && resTime[e.code] && sameDay(e.start, today));
+    return ev ? resTime[ev.code] : null;
+  };
+  const ownTime = unit => checkinTime[`${todayKey}_${unit}_ci`] || autoOf(unit);
+  const doneByOf = unit => ownTime(unit) || ((unit === 'A' || unit === 'B') ? ownTime('E') : null);
 
   const phones = {};
   const cleanersSnap = await db.collection('cleaners').get();

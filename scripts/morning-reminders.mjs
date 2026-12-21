@@ -100,11 +100,23 @@ function unitList(units) {
 // (done by 3:00 PM) today". Done-by is the unit's check-in time set in the
 // app's admin schedule, or 4:00 PM, the same default the app shows cleaners.
 const DEFAULT_DONE_BY = '4:00 PM';
+// '1:30 PM' -> minutes after midnight (null if unreadable). Same as timeToMin in index.html.
+function timeToMin(t) {
+  const m = String(t || '').trim().match(/^(\d{1,2})(?::(\d{2}))?\s*([AP])\.?M\.?$/i);
+  if (!m) return null;
+  let h = +m[1] % 12; if (/p/i.test(m[3])) h += 12;
+  return h * 60 + (+m[2] || 0);
+}
+// Earlier than the usual 4:00 PM (Satoru gave the guest early check-in)
+function isEarlyCheckin(t) {
+  const a = timeToMin(t), b = timeToMin(DEFAULT_DONE_BY);
+  return a != null && b != null && a < b;
+}
 function cleaningPhrase(units, doneByOf) {
   const u = [...units].sort();
   const times = u.map(x => doneByOf(x) || DEFAULT_DONE_BY);
-  if (times.every(t => t === times[0])) return `${unitList(u)} today, done by ${times[0]}`;
-  const parts = u.map((x, i) => `Unit ${x} (done by ${times[i]})`);
+  if (times.every(t => t === times[0])) return `${unitList(u)} today, done by ${times[0]}${isEarlyCheckin(times[0]) ? ' (early check-in)' : ''}`;
+  const parts = u.map((x, i) => `Unit ${x} (done by ${times[i]}${isEarlyCheckin(times[i]) ? ', early check-in' : ''})`);
   return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]} today`;
 }
 
@@ -115,6 +127,18 @@ export function reminderText(name, units, doneByOf, eCheckinToday = false) {
   const eNote = eCheckinToday && [...units].some(u => u === 'A' || u === 'B' || u === 'E') ? ` ${UNIT_E_NOTE}` : '';
   return `Good morning ${name}! You're cleaning ${cleaningPhrase(units, doneByOf)}. ` +
          `Checkout is at ${CHECKOUT_TIME}.${eNote} What time are you planning to arrive?`;
+}
+
+// Airbnb confirmation code of the stay that starts on this day (YYYY-MM-DD), or null.
+export function codeStartingOn(rawICal, date) {
+  const ymd = date.replace(/-/g, '');
+  for (const b of String(rawICal || '').replace(/\r?\n[ \t]/g, '').split('BEGIN:VEVENT').slice(1)) {
+    if ((b.match(/DTSTART[^:]*:(\d{8})/) || [])[1] !== ymd) continue;
+    if (/SUMMARY:.*not available/i.test(b)) continue;
+    const code = (b.match(/reservations\/details\/([A-Z0-9]{8,12})/) || [])[1];
+    if (code) return code;
+  }
+  return null;
 }
 
 // Does a Unit E stay start on this day (YYYY-MM-DD)? Reads the server's iCal copy (ical_cache/E).
@@ -220,8 +244,15 @@ async function main() {
   for (const d of icalCache) rawByUnit[d.id] = d.raw;
   const eCheckinToday = eChecksInOn((icalCache.find(d => d.id === 'E') || {}).raw, date);
   const checkinTime = {};
-  for (const c of checkins) if (c.time) checkinTime[c.id] = c.time;
-  const doneByOf = unit => checkinTime[`${date}_${unit}_ci`];
+  const resTime = {}; // Airbnb code -> check-in time read from Airbnb's emails (Gmail sync script)
+  for (const c of checkins) {
+    if (c.id.startsWith('res_')) { if (timeToMin(c.checkinTime) != null) resTime[c.id.slice(4)] = c.checkinTime; continue; }
+    if (c.time) checkinTime[c.id] = c.time;
+  }
+  // Time set on the admin Schedule wins, then Airbnb's email, then (A/B) Unit E's. Same order as the app.
+  const autoOf = unit => { const code = codeStartingOn(rawByUnit[unit], date); return code ? resTime[code] || null : null; };
+  const ownTime = unit => checkinTime[`${date}_${unit}_ci`] || autoOf(unit);
+  const doneByOf = unit => ownTime(unit) || ((unit === 'A' || unit === 'B') ? ownTime('E') : null);
 
   const byCleaner = {};
   for (const c of claims) {
