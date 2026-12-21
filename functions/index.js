@@ -379,6 +379,59 @@ function reminderText(name, units, doneByOf, eCheckinToday = false) {
          `Checkout is at ${CHECKOUT_TIME}.${eNote} What time are you planning to arrive?`;
 }
 
+// ── Staging (Satoru, Dec 21) ──
+// A unit with a guest checking in on a day it has no cleaning (cleaned earlier, sat empty)
+// gets staged by the cleaner working that day: heat up, a few lights on. Same rules as
+// stagingNeedsOn() in index.html and scripts/morning-reminders.mjs. A Unit E check-in with no
+// Unit E cleaning stages A and B (the ones not being cleaned) as one task keyed _E.
+function stagingNeeds(icals, day) {
+  const st = u => classifyDay(icals[u] || [], day);
+  const isOut = s => s === 'checkout' || s === 'both';
+  const eSt = st('E');
+  const out = [];
+  for (const u of ['A', 'B', 'C', 'F']) {
+    if (st(u) !== 'checkin') continue;
+    if ((u === 'A' || u === 'B') && isOut(eSt)) continue;
+    out.push({ unit: u, stageUnits: [u], forE: false });
+  }
+  if (eSt === 'checkin') {
+    const free = ['A', 'B'].filter(u => !isOut(st(u)));
+    if (free.length) out.push({ unit: 'E', stageUnits: free, forE: true });
+  }
+  return out;
+}
+// Units A, B, C and E are at 251 Wall St, Unit F at 245 Wall St
+const stagingBuilding = u => (u === 'F' ? '245' : '251');
+// Default stager: a cleaner with a cleaning that day, same building first (most cleanings there, then by name)
+function pickStager(unit, byCleaner) {
+  const b = stagingBuilding(unit);
+  const score = n => [...byCleaner[n]].filter(u => stagingBuilding(u) === b).length;
+  return Object.keys(byCleaner).sort((x, y) => score(y) - score(x) || x.localeCompare(y))[0] || null;
+}
+function stagingLabel(item) {
+  if (!item.forE) return `Unit ${item.unit}`;
+  return item.stageUnits.length === 2 ? 'Units A and B (Unit E)' : `Unit ${item.stageUnits[0]} (Unit E)`;
+}
+function stagingSentence(item, checkinTime, alsoCleaning) {
+  const too = alsoCleaning ? ' too' : '';
+  if (item.forE) {
+    const units = item.stageUnits.length === 2 ? 'Units A and B' : `Unit ${item.stageUnits[0]}`;
+    const beds = item.stageUnits.includes('B') ? ', and set up the Unit B living room as 2 single beds' : '';
+    return `Unit E (A and B together) checks in today at ${checkinTime}, so please stage ${units}${too}: turn the heat up, turn on a few lights${beds}.`;
+  }
+  return `Unit ${item.unit} has a guest checking in today at ${checkinTime}, so please stage it${too}: turn the heat up and turn on a few lights.`;
+}
+// The 9 AM text: cleanings (if any), then staging. Staging only: its own wording.
+function morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging) {
+  const ciOf = it => doneByOf(it.unit) || DEFAULT_DONE_BY;
+  if (!units.size) {
+    return `Good morning ${name}! ${stageItems.map(it => stagingSentence(it, ciOf(it), false)).join(' ')} ` +
+           `What time are you planning to stop by?`;
+  }
+  const stage = stageItems.length ? ` ${stageItems.map(it => stagingSentence(it, ciOf(it), true)).join(' ')}` : '';
+  return reminderText(name, units, doneByOf, eCheckinToday && !eBedsByStaging).replace(' What time are you planning to arrive?', `${stage} What time are you planning to arrive?`);
+}
+
 async function morningAlertsAlreadySent(todayKey) {
   const label = dayLabelOf(todayKey);
   const res = await fetch(`https://ntfy.sh/${NTFY_TOPIC}/json?poll=1&since=24h`);
@@ -388,7 +441,7 @@ async function morningAlertsAlreadySent(todayKey) {
       const m = JSON.parse(l);
       if (m.event !== 'message') return false;
       const t = m.title || '';
-      if (t.startsWith(`${label}: Text `)) return true;
+      if (t.startsWith(`${label}: Text `) || t.startsWith(`${label}: Stage `)) return true;
       return t.startsWith('9AM reminder') && etDateKey(new Date(m.time * 1000)) === todayKey;
     } catch { return false; }
   });
@@ -425,7 +478,20 @@ async function runMorningReminder(icals) {
     }
     (byCleaner[cleaner] ||= new Set()).add(unit);
   });
-  if (Object.keys(byCleaner).length === 0) {
+  // Staging: check-ins today with no cleaning, given to Satoru's pick or that day's cleaner
+  const staging = stagingNeeds(icals, today);
+  const stagingPick = {};
+  if (staging.length) {
+    const pickSnap = await db.collection('staging').get();
+    pickSnap.forEach(d => { if (d.id.startsWith(`${todayKey}_`) && d.data().cleaner) stagingPick[d.id] = d.data().cleaner; });
+  }
+  const stageByCleaner = {};
+  const unstaffed = [];
+  for (const item of staging) {
+    const who = stagingPick[`${todayKey}_${item.unit}`] || pickStager(item.unit, byCleaner);
+    if (who) (stageByCleaner[who] ||= []).push(item); else unstaffed.push(item);
+  }
+  if (Object.keys(byCleaner).length === 0 && staging.length === 0) {
     console.log('morning-reminder: no cleans today, skipping');
     return;
   }
@@ -440,18 +506,35 @@ async function runMorningReminder(icals) {
   cleanersSnap.forEach(d => { phones[d.id] = String(d.data().phone || '').replace(/\D/g, ''); });
 
   const eCheckinToday = ['checkin', 'both'].includes(classifyDay(icals['E'] || [], today));
-  for (const name of Object.keys(byCleaner).sort()) {
-    const units = byCleaner[name];
-    const text  = reminderText(name, units, doneByOf, eCheckinToday);
+  // When a staging task covers Unit B for an E check-in, the bed setup is in that staging sentence
+  const eBedsByStaging = staging.some(it => it.forE && it.stageUnits.includes('B'));
+  const names = [...new Set([...Object.keys(byCleaner), ...Object.keys(stageByCleaner)])].sort();
+  for (const name of names) {
+    const units = byCleaner[name] || new Set();
+    const stageItems = stageByCleaner[name] || [];
+    const text  = morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging);
     const phone = phones[name.toLowerCase()] || '';
     const actions = phone ? { Actions: `view, Text ${name}, sms:${phone}&body=${encodeURIComponent(text)}, clear=true` } : {};
+    const stagePart = stageItems.map(stagingLabel).join(', ');
+    const what = units.size ? `${unitList(units)}${stagePart ? ` + stage ${stagePart}` : ''}` : `Stage ${stagePart}`;
     await notifySatoru(
-      `${label}: Text ${name} - ${unitList(units)}`,
+      `${label}: Text ${name} - ${what}`,
       phone ? text : `${text}\n\n(No phone on file for ${name}.)`,
       'sunrise',
       actions
     );
-    console.log(`morning-reminder: sent for ${name} (${unitList(units)})`);
+    console.log(`morning-reminder: sent for ${name} (${what})`);
+  }
+  // Check-ins that need staging with nobody cleaning that day: tell Satoru so he can ask someone
+  if (unstaffed.length) {
+    const list = unstaffed.map(stagingLabel).join(', ');
+    await notifySatoru(
+      `${label}: Stage ${list} - no cleaner today`,
+      `${list} ${unstaffed.length > 1 ? 'have check-ins' : 'has a check-in'} today with no cleaning, and nobody is cleaning today. ` +
+      `Pick someone to stage ${unstaffed.length > 1 ? 'them' : 'it'} on the app's Schedule page (heat up, a few lights on).`,
+      'house'
+    );
+    console.log(`morning-reminder: staging with no cleaner (${list})`);
   }
 }
 

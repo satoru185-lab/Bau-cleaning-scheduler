@@ -57,7 +57,7 @@ async function alreadySent(dayLabel, date) {
       const m = JSON.parse(l);
       if (m.event !== 'message') return false;
       const t = m.title || '';
-      if (t.startsWith(`${dayLabel}: Text `)) return true;
+      if (t.startsWith(`${dayLabel}: Text `) || t.startsWith(`${dayLabel}: Stage `)) return true;
       // older Firebase wording, in case that version is what's deployed
       return t.startsWith('9AM reminder') && etParts(new Date(m.time * 1000)).date === date;
     } catch { return false; }
@@ -128,6 +128,66 @@ export function eChecksInOn(rawICal, date) {
   });
 }
 
+// ── Staging (Satoru, Dec 21): same rules as functions/index.js and the app ──
+// A unit with a check-in today and no cleaning (cleaned earlier, sat empty) gets staged by the
+// cleaner working today: heat up, a few lights on. Unit E check-in: stage the free one(s) of A and B.
+// Status of a unit on a day (YYYYMMDD) from the server's raw iCal: checkin / checkout / both / null
+export function dayStatus(rawICal, ymd) {
+  let out = false, inn = false;
+  for (const b of String(rawICal || '').replace(/\r?\n[ \t]/g, '').split('BEGIN:VEVENT').slice(1)) {
+    const summary = ((b.match(/SUMMARY:(.+)/) || [])[1] || '').trim();
+    if (/not available/i.test(summary)) continue;
+    if ((b.match(/DTSTART[^:]*:(\d{8})/) || [])[1] === ymd) inn = true;
+    if ((b.match(/DTEND[^:]*:(\d{8})/) || [])[1] === ymd) out = true;
+  }
+  return out && inn ? 'both' : out ? 'checkout' : inn ? 'checkin' : null;
+}
+export function stagingNeeds(rawByUnit, date) {
+  const ymd = date.replace(/-/g, '');
+  const st = u => dayStatus(rawByUnit[u], ymd);
+  const isOut = x => x === 'checkout' || x === 'both';
+  const eSt = st('E');
+  const out = [];
+  for (const u of ['A', 'B', 'C', 'F']) {
+    if (st(u) !== 'checkin') continue;
+    if ((u === 'A' || u === 'B') && isOut(eSt)) continue;
+    out.push({ unit: u, stageUnits: [u], forE: false });
+  }
+  if (eSt === 'checkin') {
+    const free = ['A', 'B'].filter(u => !isOut(st(u)));
+    if (free.length) out.push({ unit: 'E', stageUnits: free, forE: true });
+  }
+  return out;
+}
+const stagingBuilding = u => (u === 'F' ? '245' : '251');
+export function pickStager(unit, byCleaner) {
+  const b = stagingBuilding(unit);
+  const score = n => [...byCleaner[n]].filter(u => stagingBuilding(u) === b).length;
+  return Object.keys(byCleaner).sort((x, y) => score(y) - score(x) || x.localeCompare(y))[0] || null;
+}
+export function stagingLabel(item) {
+  if (!item.forE) return `Unit ${item.unit}`;
+  return item.stageUnits.length === 2 ? 'Units A and B (Unit E)' : `Unit ${item.stageUnits[0]} (Unit E)`;
+}
+export function stagingSentence(item, checkinTime, alsoCleaning) {
+  const too = alsoCleaning ? ' too' : '';
+  if (item.forE) {
+    const units = item.stageUnits.length === 2 ? 'Units A and B' : `Unit ${item.stageUnits[0]}`;
+    const beds = item.stageUnits.includes('B') ? ', and set up the Unit B living room as 2 single beds' : '';
+    return `Unit E (A and B together) checks in today at ${checkinTime}, so please stage ${units}${too}: turn the heat up, turn on a few lights${beds}.`;
+  }
+  return `Unit ${item.unit} has a guest checking in today at ${checkinTime}, so please stage it${too}: turn the heat up and turn on a few lights.`;
+}
+export function morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging) {
+  const ciOf = it => doneByOf(it.unit) || DEFAULT_DONE_BY;
+  if (!units.size) {
+    return `Good morning ${name}! ${stageItems.map(it => stagingSentence(it, ciOf(it), false)).join(' ')} ` +
+           `What time are you planning to stop by?`;
+  }
+  const stage = stageItems.length ? ` ${stageItems.map(it => stagingSentence(it, ciOf(it), true)).join(' ')}` : '';
+  return reminderText(name, units, doneByOf, eCheckinToday && !eBedsByStaging).replace(' What time are you planning to arrive?', `${stage} What time are you planning to arrive?`);
+}
+
 function asciiOnly(str) {
   return String(str).replace(/[^\x00-\x7F]/g, '').trim();
 }
@@ -152,10 +212,12 @@ async function main() {
     console.log(`Alerts for ${dayLabel} already sent, skipping.`);
     return;
   }
-  const [claims, cleaners, checkins, icalCache] = await Promise.all([
+  const [claims, cleaners, checkins, icalCache, stagingPicks] = await Promise.all([
     listDocs('claims'), listDocs('cleaners'), listDocs('checkins'),
-    listDocs('ical_cache').catch(() => []),
+    listDocs('ical_cache').catch(() => []), listDocs('staging').catch(() => []),
   ]);
+  const rawByUnit = {};
+  for (const d of icalCache) rawByUnit[d.id] = d.raw;
   const eCheckinToday = eChecksInOn((icalCache.find(d => d.id === 'E') || {}).raw, date);
   const checkinTime = {};
   for (const c of checkins) if (c.time) checkinTime[c.id] = c.time;
@@ -169,17 +231,39 @@ async function main() {
   const phoneOf = {};
   for (const c of cleaners) if (c.name) phoneOf[c.name.toLowerCase()] = (c.phone || '').replace(/\D/g, '');
 
-  const names = Object.keys(byCleaner).sort();
-  console.log(`${date}: ${names.length} cleaner(s) with cleanings`);
+  // Staging: check-ins today with no cleaning
+  const staging = stagingNeeds(rawByUnit, date);
+  const pickOf = {};
+  for (const d of stagingPicks) if (d.cleaner) pickOf[d.id] = d.cleaner;
+  const stageByCleaner = {};
+  const unstaffed = [];
+  for (const item of staging) {
+    const who = pickOf[`${date}_${item.unit}`] || pickStager(item.unit, byCleaner);
+    if (who) (stageByCleaner[who] ||= []).push(item); else unstaffed.push(item);
+  }
+  const eBedsByStaging = staging.some(it => it.forE && it.stageUnits.includes('B'));
+
+  const names = [...new Set([...Object.keys(byCleaner), ...Object.keys(stageByCleaner)])].sort();
+  console.log(`${date}: ${names.length} cleaner(s) with cleanings or staging`);
   for (const name of names) {
-    const units = byCleaner[name];
-    const text  = reminderText(name, units, doneByOf, eCheckinToday);
+    const units = byCleaner[name] || new Set();
+    const stageItems = stageByCleaner[name] || [];
+    const text  = morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging);
     const phone = phoneOf[name.toLowerCase()] || '';
-    const title = `${isTest ? 'TEST - ' : ''}${dayLabel}: Text ${name} - ${unitList(units)}`;
+    const stagePart = stageItems.map(stagingLabel).join(', ');
+    const what = units.size ? `${unitList(units)}${stagePart ? ` + stage ${stagePart}` : ''}` : `Stage ${stagePart}`;
+    const title = `${isTest ? 'TEST - ' : ''}${dayLabel}: Text ${name} - ${what}`;
     const body  = phone ? text : `${text}\n\n(No phone on file for ${name}.)`;
     const actions = phone ? `view, Text ${name}, sms:${phone}&body=${encodeURIComponent(text)}, clear=true` : '';
     await pushToSatoru(title, body, actions);
-    console.log(`Sent prompt for ${name}: ${unitList(units)}${phone ? '' : ' (no phone)'}`);
+    console.log(`Sent prompt for ${name}: ${what}${phone ? '' : ' (no phone)'}`);
+  }
+  if (unstaffed.length) {
+    const list = unstaffed.map(stagingLabel).join(', ');
+    await pushToSatoru(`${isTest ? 'TEST - ' : ''}${dayLabel}: Stage ${list} - no cleaner today`,
+      `${list} ${unstaffed.length > 1 ? 'have check-ins' : 'has a check-in'} today with no cleaning, and nobody is cleaning today. ` +
+      `Pick someone to stage ${unstaffed.length > 1 ? 'them' : 'it'} on the app's Schedule page (heat up, a few lights on).`);
+    console.log(`Staging with no cleaner: ${list}`);
   }
 }
 
