@@ -1476,20 +1476,15 @@ function getNights(events, day) {
 }
 
 function getGuests(events, day) {
-  // Prefer the booking that checks IN on this day (incoming guests)
+  // Only the booking that checks IN on this day (incoming guests)
   for (const ev of events) {
     if (sameDay(ev.start, day)) {
       const g = ev.guests || (ev.code && reservationGuests[ev.code]) || null;
       if (g) return g;
     }
   }
-  // Fall back to guest count on the booking that checks OUT today (Airbnb sometimes puts it there)
-  for (const ev of events) {
-    if (sameDay(ev.end, day)) {
-      const g = ev.guests || (ev.code && reservationGuests[ev.code]) || null;
-      if (g) return g;
-    }
-  }
+  // No stay starts today: no one is checking in. (The leaving guest's count used to be
+  // shown here as "checking in", which was wrong.)
   return null;
 }
 
