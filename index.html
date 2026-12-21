@@ -813,6 +813,7 @@ const TRANSLATIONS = {
     unitESetup: 'Set up the Unit B living room as 2 single beds',
     unitEChecklist: 'Use the Unit E checklist',
     stageTitle: 'Stage for check-in',
+    offOccupied: 'Occupied', offCheckin: 'Check-in', offOpen: 'Open', offNA: 'N/A (Unit E)', offCheckout: 'Checkout',
     stageToday: 'Stage today',
     stageHow: 'Turn the heat up and turn on a few lights before the guests arrive',
     stageCheckinAt: (t) => `Check-in at ${t}`,
@@ -872,6 +873,7 @@ const TRANSLATIONS = {
     unitESetup: 'Prepara la sala de la unidad B con 2 camas individuales',
     unitEChecklist: 'Usa la lista de la unidad E',
     stageTitle: 'Preparar para check-in',
+    offOccupied: 'Ocupada', offCheckin: 'Check-in', offOpen: 'Libre', offNA: 'N/D (unidad E)', offCheckout: 'Salida',
     stageToday: 'Preparar hoy',
     stageHow: 'Sube la calefacción y enciende algunas luces antes de que lleguen los huéspedes',
     stageCheckinAt: (t) => `Check-in a las ${t}`,
@@ -1989,6 +1991,16 @@ async function loadCleanerSchedule() {
   container.innerHTML = '';
 
   const slots = await getCheckoutSlots();
+  // Standard and Full Access: every unit's status each day (occupied, check-in, open), no names
+  const _acc = (currentUser && currentUser.accessLevel) || 'basic';
+  let allUnitsByDay = null;
+  if (_acc === 'standard' || _acc === 'full') {
+    const full = await getFullSchedule((currentUser && currentUser.scheduleDays) || 60, 0).catch(() => null);
+    if (full) {
+      allUnitsByDay = {};
+      for (const { day, unitRows } of full) allUnitsByDay[dayKey(day)] = unitRows;
+    }
+  }
   loading.style.display = 'none';
 
   // Show any auto-assign confirmation banners for this cleaner
@@ -2012,7 +2024,7 @@ async function loadCleanerSchedule() {
   let completedKeys = new Set();
 
   const rerender = () => {
-    renderCleanerSchedule(slots, latestClaims, latestTbdClaims, container, completedKeys);
+    renderCleanerSchedule(slots, latestClaims, latestTbdClaims, container, completedKeys, allUnitsByDay);
     renderHomeTab(slots, latestClaims, completedKeys);
   };
 
@@ -2055,9 +2067,9 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
   for (const { day, checkouts, tbd, staging } of slots) {
     const isPastDay = day < today;
     const isTodayDay = sameDay(day, today);
-    // Staging (check-in with no cleaning): the cleaner who stages sees it; Full Access sees who
+    // Staging (check-in with no cleaning): the cleaner who stages sees it; Full Access sees who; Standard sees it with no name
     const visibleStaging = isPastDay ? [] : (staging || []).map(item => ({ item, who: stagerFor(item, day, checkouts, claims) }))
-      .filter(({ who }) => (who && who.cleaner === currentUser.name) || access === 'full');
+      .filter(({ who }) => (who && who.cleaner === currentUser.name) || access === 'full' || access === 'standard');
 
     const visibleSlots = checkouts.filter(({unit}) => {
       const key = slotKey(day, unit);
@@ -2080,7 +2092,7 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
     })();
     const visibleTbd = (!isPastDay && !isPastTbdCutoff && seeTbd) ? (tbd || []) : [];
 
-    // Preview, Full Access: every unit that has no cleaning slot this day, shown grayed out
+    // Standard and Full Access (and Preview): every unit that has no cleaning slot this day, shown grayed out
     // (Occupied, N/A (Unit E), Check-in or Open), so the whole day is visible at a glance.
     const shownUnits = new Set([...visibleSlots.map(s => s.unit), ...visibleTbd.map(s => s.unit),
       ...visibleStaging.flatMap(({ item }) => item.forE ? ['E', ...item.stageUnits] : [item.unit])]);
@@ -2112,7 +2124,7 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
       const isMe = claim && claim.cleaner === currentUser.name;
       const isClaimed = claim && !isMe;
       const isDone = completedKeys.has(histKey);
-      const nightLabel = (nights && access === 'full') ? `${nights} night${nights===1?'':'s'}` : '';
+      const nightLabel = (nights && (access === 'full' || access === 'standard')) ? `${nights} night${nights===1?'':'s'}` : '';
       const doneBy = checkinTimes[ciKey] || DEFAULT_CHECKIN;
 
       const slotEl = document.createElement('div');
@@ -2167,7 +2179,7 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
       if (done) right = `<span class="slot-claimer mine">${t('stageDone')}</span>`;
       else if (isMe && isTodayDay) right = `<button class="claim-btn claim stage-btn" onclick="markStaged('${item.key}','${dayKey(day)}','${item.unit}')">${t('stageMark')}</button>`;
       else if (isMe) right = `<span class="slot-claimer mine">🏠 ${t('stageUpcoming')}</span>`;
-      else right = `<span class="slot-claimer name-tag">${who ? '✓ ' + who.cleaner : '—'}</span>`;
+      else right = `<span class="slot-claimer name-tag">${who ? '✓ ' + (access === 'full' ? who.cleaner : t('taken')) : '—'}</span>`;
       const slotEl = document.createElement('div');
       slotEl.className = 'slot staging-slot';
       slotEl.dataset.unit = item.unit;
@@ -2226,8 +2238,9 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
       const quiet = status === 'open' || status === 'checkin';
       slotEl.className = `slot slot-off${quiet ? ' slot-quiet' : ''}`;
       slotEl.dataset.unit = unit;
+      const offKey = { ongoing: 'offOccupied', checkin: 'offCheckin', open: 'offOpen', unavailable: 'offNA', checkout: 'offCheckout', both: 'offCheckout' }[status];
       slotEl.innerHTML = `<span class="slot-unit">Unit ${unit}${combined ? ' <span style="font-size:0.65rem;opacity:0.7;">(A+B)</span>' : ''}</span>
-        <span class="slot-label">${cfg.label}</span>`;
+        <span class="slot-label">${offKey ? t(offKey) : cfg.label}</span>`;
       slotsDiv.appendChild(slotEl);
     }
     // Keep units in order (A, B, C, E, F) when every unit is listed
@@ -3309,8 +3322,8 @@ window.exitCleanerPreview = function() {
 
 // ── Admin — Cleaner Preview ────────────────────────────────
 const PREVIEW_ACCESS_DESC = {
-  full:     'Sees all cleaner names, nights, TBD waitlist details',
-  standard: 'Sees cleaner names and can claim; TBD slots visible',
+  full:     'Sees every unit each day plus all cleaner names, nights, TBD waitlist details',
+  standard: 'Same as Full Access but with no cleaner names: every unit each day, nights, staging; taken spots say Taken',
   basic:    'Sees taken/available only; can claim open slots',
   viewonly: 'Read-only: sees only slots assigned to them',
 };
@@ -3341,7 +3354,7 @@ window._doRenderPreview = function _doRenderPreview() {
   currentUser = fakeUser;
   try {
     renderCleanerSchedule(_previewSlots, _previewClaims, _previewTbdClaims, container, _previewCompletedKeys,
-      access === 'full' ? _previewAllUnits : null);
+      (access === 'full' || access === 'standard') ? _previewAllUnits : null);
   } finally {
     currentUser = savedUser;
   }
