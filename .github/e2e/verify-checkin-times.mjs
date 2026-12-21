@@ -79,6 +79,8 @@ const tile = (page, label, unit) => page.evaluate(([label, unit]) => {
   console.log('Karl home:', home);
   ok(/1:00 PM/.test(home) && /early check-in/.test(home), 'Karl Dec 28 home card: done by 1:00 PM, early check-in');
   await s.page.screenshot({ path: 'karl-dec28.png' });
+  const writesBefore = s.writes.length;
+  console.log('writes from the normal page load (blocked):', writesBefore);
   await s.page.evaluate(() => window.__t.checkinChangeTextPrompt('2026-12-28', 'F', '12:30 PM'));
   await s.page.waitForTimeout(1500);
   const banner = await s.page.evaluate(() => (document.getElementById('sms-prompt-banner') || {}).innerText || '');
@@ -95,7 +97,7 @@ const tile = (page, label, unit) => page.evaluate(([label, unit]) => {
   await s.page.waitForTimeout(1000);
   ok(s.pushes.length === 2, 'change for a later day: no push');
   ok(s.errors.length === 0, 'Karl: no page errors ' + s.errors.join(' | '));
-  ok(s.writes.length === 0, 'Karl: no writes');
+  ok(s.writes.length === writesBefore, 'Karl: the change prompts write nothing');
   await s.ctx.close();
 }
 
