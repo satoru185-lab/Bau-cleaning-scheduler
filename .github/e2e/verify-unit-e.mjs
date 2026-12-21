@@ -22,8 +22,8 @@ async function open(user, { tz = 'America/New_York', at = null } = {}) {
   return { ctx, page, pushes, errors, writes };
 }
 const blockText = (page, root, label) => page.evaluate(([root, label]) => {
-  const b = [...document.querySelectorAll(root + ' .day-block')].find(x => (x.querySelector('.day-header') || {}).innerText?.includes(label));
-  return b ? b.innerText.replace(/\s+/g, ' ') : '';
+  const b = [...document.querySelectorAll(root + ' .day-block')].find(x => (x.querySelector('.day-header') || {}).textContent?.includes(label));
+  return b ? b.textContent.replace(/\s+/g, ' ') : '';
 }, [root, label]);
 
 // ── Admin Schedule tab ──
@@ -41,7 +41,7 @@ const blockText = (page, root, label) => page.evaluate(([root, label]) => {
   ok(/Next check-in is Unit E on Sun, Dec 27/.test(d22), 'admin Dec 22 Unit A cleaning says the next check-in is Unit E');
   ok(!/Unit E|single beds/.test(d23), 'admin Dec 23 Unit B (a Unit B guest comes next) has no Unit E note');
   ok(/Unit E checks in on Wed, Dec 30/.test(d30), 'admin Dec 30 Unit E back-to-back cleaning shows the note');
-  await s.page.evaluate(() => [...document.querySelectorAll('#admin-schedule .day-block')].find(x => x.innerText.includes('Dec 27'))?.scrollIntoView());
+  await s.page.evaluate(() => [...document.querySelectorAll('#admin-schedule .day-block')].find(x => x.textContent.includes('Dec 27'))?.scrollIntoView());
   await s.page.screenshot({ path: 'admin-dec27.png' });
 
   // Preview, Full Access
@@ -52,7 +52,7 @@ const blockText = (page, root, label) => page.evaluate(([root, label]) => {
   const p27 = await blockText(s.page, '#admin-preview-content', 'Dec 27');
   console.log('PREVIEW Dec 27:', p27);
   ok(/Unit B → E.*Unit E checks in on Sun, Dec 27.*2 single beds/.test(p27), 'preview Dec 27 Unit B tile shows → E and the setup note');
-  await s.page.evaluate(() => [...document.querySelectorAll('#admin-preview-content .day-block')].find(x => x.innerText.includes('Dec 27'))?.scrollIntoView());
+  await s.page.evaluate(() => [...document.querySelectorAll('#admin-preview-content .day-block')].find(x => x.textContent.includes('Dec 27'))?.scrollIntoView());
   await s.page.screenshot({ path: 'preview-dec27.png' });
   ok(s.errors.length === 0, 'admin: no page errors ' + s.errors.join(' | '));
   ok(s.writes.length === 0 && s.pushes.length === 0, `admin: no writes (${s.writes.length}) or pushes (${s.pushes.length})`);
@@ -87,9 +87,9 @@ const blockText = (page, root, label) => page.evaluate(([root, label]) => {
   await s.page.click('#start-checklist-btn');
   await s.page.waitForTimeout(5000);
   const hint = await s.page.evaluate(() => (document.getElementById('cl-staging-hint') || {}).innerText?.replace(/\s+/g, ' '));
-  const tabs = await s.page.evaluate(() => (document.getElementById('cl-body') || {}).innerText?.slice(0, 400).replace(/\s+/g, ' '));
+  const tabs = await s.page.evaluate(() => (document.getElementById('cl-body') || {}).textContent?.replace(/\s+/g, ' ').slice(0, 600));
   console.log('hint:', hint); console.log('checklist:', tabs);
-  ok(/Unit E \(A\+B together\) — Check-in today · you're cleaning Unit B/.test(hint || '') && /2 single beds/.test(hint || ''), 'checklist top banner says Unit E check-in and 2 single beds');
+  ok(/Unit E \(A\+B together\) — Check-in today · you're cleaning Unit B/.test(hint || '') && /2 single beds/.test(hint || '') && !/Use the Unit E checklist/.test(hint || ''), 'checklist top banner says Unit E check-in and 2 single beds');
   ok(/Bathroom 2|Bedroom 2/.test(tabs || ''), 'checklist rooms are the Unit E rooms');
   await s.page.screenshot({ path: 'karl-checklist-dec27.png' });
   ok(s.errors.length === 0, 'Karl: no page errors ' + s.errors.join(' | '));
