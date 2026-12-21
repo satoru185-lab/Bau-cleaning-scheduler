@@ -108,9 +108,24 @@ function cleaningPhrase(units, doneByOf) {
   return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]} today`;
 }
 
-export function reminderText(name, units, doneByOf) {
+// Unit E is A and B booked as one. On a day E checks in, whoever cleans A, B or E sets it up
+// for E (Unit B living room as 2 single beds). Same sentence as functions/index.js and the app.
+const UNIT_E_NOTE = 'Unit E (A and B together) checks in today, so please set up the Unit B living room as 2 single beds.';
+export function reminderText(name, units, doneByOf, eCheckinToday = false) {
+  const eNote = eCheckinToday && [...units].some(u => u === 'A' || u === 'B' || u === 'E') ? ` ${UNIT_E_NOTE}` : '';
   return `Good morning ${name}! You're cleaning ${cleaningPhrase(units, doneByOf)}. ` +
-         `Checkout is at ${CHECKOUT_TIME}. What time are you planning to arrive?`;
+         `Checkout is at ${CHECKOUT_TIME}.${eNote} What time are you planning to arrive?`;
+}
+
+// Does a Unit E stay start on this day (YYYY-MM-DD)? Reads the server's iCal copy (ical_cache/E).
+// "Not available" blocks are not stays.
+export function eChecksInOn(rawICal, date) {
+  const ymd = date.replace(/-/g, '');
+  return String(rawICal || '').replace(/\r?\n[ \t]/g, '').split('BEGIN:VEVENT').slice(1).some(b => {
+    const start = (b.match(/DTSTART[^:]*:(\d{8})/) || [])[1];
+    const summary = ((b.match(/SUMMARY:(.+)/) || [])[1] || '').trim();
+    return start === ymd && !/not available/i.test(summary);
+  });
 }
 
 function asciiOnly(str) {
@@ -137,9 +152,11 @@ async function main() {
     console.log(`Alerts for ${dayLabel} already sent, skipping.`);
     return;
   }
-  const [claims, cleaners, checkins] = await Promise.all([
+  const [claims, cleaners, checkins, icalCache] = await Promise.all([
     listDocs('claims'), listDocs('cleaners'), listDocs('checkins'),
+    listDocs('ical_cache').catch(() => []),
   ]);
+  const eCheckinToday = eChecksInOn((icalCache.find(d => d.id === 'E') || {}).raw, date);
   const checkinTime = {};
   for (const c of checkins) if (c.time) checkinTime[c.id] = c.time;
   const doneByOf = unit => checkinTime[`${date}_${unit}_ci`];
@@ -156,7 +173,7 @@ async function main() {
   console.log(`${date}: ${names.length} cleaner(s) with cleanings`);
   for (const name of names) {
     const units = byCleaner[name];
-    const text  = reminderText(name, units, doneByOf);
+    const text  = reminderText(name, units, doneByOf, eCheckinToday);
     const phone = phoneOf[name.toLowerCase()] || '';
     const title = `${isTest ? 'TEST - ' : ''}${dayLabel}: Text ${name} - ${unitList(units)}`;
     const body  = phone ? text : `${text}\n\n(No phone on file for ${name}.)`;

@@ -807,6 +807,11 @@ const TRANSLATIONS = {
     ratingNoteLow: '📸 Take a photo and send it to Satoru',
     ratingNoteMid: 'Could be better — note any issues',
     ratingNoteHigh: 'Great! Guests left it tidy 👍',
+    unitECheckinToday: 'Unit E checks in today (A+B together)',
+    unitECheckinOn: (d) => `Next check-in is Unit E on ${d} (A+B together)`,
+    unitECheckinSameDay: (d) => `Unit E checks in on ${d} (A+B together)`,
+    unitESetup: 'Set up the Unit B living room as 2 single beds',
+    unitEChecklist: 'Use the Unit E checklist',
   },
   es: {
     signIn: 'Iniciar sesión', signOut: 'Cerrar sesión', yourName: 'Tu nombre', pin: 'PIN',
@@ -853,6 +858,11 @@ const TRANSLATIONS = {
     ratingNoteLow: '📸 Toma una foto y mándasela a Satoru',
     ratingNoteMid: 'Podría estar mejor — anota cualquier problema',
     ratingNoteHigh: '¡Excelente! Los huéspedes lo dejaron ordenado 👍',
+    unitECheckinToday: 'Hoy llega la unidad E (A+B juntas)',
+    unitECheckinOn: (d) => `El próximo check-in es la unidad E el ${d} (A+B juntas)`,
+    unitECheckinSameDay: (d) => `La unidad E llega el ${d} (A+B juntas)`,
+    unitESetup: 'Prepara la sala de la unidad B con 2 camas individuales',
+    unitEChecklist: 'Usa la lista de la unidad E',
   }
 };
 function t(key, ...args) {
@@ -1295,6 +1305,48 @@ async function claimUnitFields(date, unit) {
 function claimUnitOf(c, id) {
   return (c && c.slotUnit) || (id && String(id).split('_')[1]) || (c && c.unit);
 }
+
+// Unit E is A and B booked as one. When the next guest to check in after a cleaning of A, B or E
+// is a Unit E booking, the cleaner sets it up for E: the Unit B living room becomes 2 single beds,
+// and on the day E checks in the cleaning uses the Unit E checklist.
+// Returns that Unit E check-in day (Date), or null.
+function unitECheckinAfter(icals, day, unit) {
+  if (unit !== 'A' && unit !== 'B' && unit !== 'E') return null;
+  const d0 = new Date(day); d0.setHours(0,0,0,0);
+  const firstFrom = evs => (evs || []).filter(ev => ev.start >= d0).sort((a, b) => a.start - b.start)[0] || null;
+  const e = firstFrom(icals && icals['E']);
+  if (!e) return null;
+  if (unit !== 'E') {
+    const own = firstFrom(icals[unit]);
+    if (own && own.start < e.start) return null; // that unit's own guest comes first
+  }
+  return e.start;
+}
+// Adds eCheckin (Unit E check-in day or null) and eToday (it is the cleaning day) to a cleaning.
+// On the day E checks in, the guest count shown is Unit E's.
+function withUnitE(icals, day, slot) {
+  const eCheckin = unitECheckinAfter(icals, day, slot.unit);
+  const eToday = !!eCheckin && sameDay(eCheckin, day);
+  const out = { ...slot, eCheckin, eToday };
+  if (eToday && slot.unit !== 'E') out.guests = guestsFor(day, 'E', getGuests(icals['E'] || [], day)) || slot.guests;
+  return out;
+}
+function unitEDateLabel(d) {
+  return d.toLocaleDateString(appLang === 'es' ? 'es-US' : 'en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+}
+// "Unit E checks in today" / "... on Sun, Dec 27" (same day as the cleaning) / "Next check-in is Unit E on ..."
+function unitEHeadline(slot) {
+  if (sameDay(slot.eCheckin, new Date())) return t('unitECheckinToday');
+  return slot.eToday ? t('unitECheckinSameDay', unitEDateLabel(slot.eCheckin)) : t('unitECheckinOn', unitEDateLabel(slot.eCheckin));
+}
+// The setup note a cleaner sees on a cleaning before a Unit E check-in (empty when none)
+function unitENoteHtml(slot, size = '0.78rem') {
+  if (!slot || !slot.eCheckin) return '';
+  const head = unitEHeadline(slot);
+  const checklistLine = (slot.eToday && slot.unit !== 'E') ? `<br>📋 ${t('unitEChecklist')}` : '';
+  return `<div class="unit-e-note" style="margin-top:0.4rem;padding:0.4rem 0.6rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;font-size:${size};line-height:1.45;color:#5c4300;">
+    🏠 <strong>${head}</strong><br>🛏 ${t('unitESetup')}${checklistLine}</div>`;
+}
 // A claim's day (YYYY-MM-DD). Claims save it as `day`, not `date`: the live Firebase cleanup job
 // (until its update is deployed) works only on claims with a `date` field, and it deleted every
 // claim for today after 7 PM New York time, finished cleanings included. This page does that
@@ -1684,7 +1736,7 @@ async function getCheckoutSlots() {
     const tbd = rawTbd.sort((a,b) => a.unit.localeCompare(b.unit));
 
     checkouts.sort((a,b) => a.unit.localeCompare(b.unit));
-    result.push({ day, checkouts, tbd });
+    result.push({ day, checkouts: checkouts.map(c => withUnitE(icals, day, c)), tbd });
   }
 
   // Auto-assign runs in the background so it never holds up the schedule
@@ -1814,7 +1866,7 @@ async function getFullSchedule(futureDays = 60, pastDays = 0) {
       unitRows.push({ unit: 'E', status: eStatus, nights: eNights, guests: guestsFor(day, 'E', eGuests), combined: true });
     }
     unitRows.sort((a,b) => a.unit.localeCompare(b.unit));
-    result.push({ day, unitRows });
+    result.push({ day, unitRows: unitRows.map(r => (r.status === 'checkout' || r.status === 'both') ? withUnitE(icals, day, r) : r) });
   }
   return result;
 }
@@ -1946,7 +1998,8 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
     slotsDiv.className = 'slots';
 
     // Confirmed checkout slots
-    for (const {unit, nights, guests, combinedE} of visibleSlots) {
+    for (const slot of visibleSlots) {
+      const {unit, nights, guests, combinedE, eToday} = slot;
       const key = slotKey(day, unit);
       const histKey = `${dayKey(day)}_${unit}`;
       const ciKey = `${dayKey(day)}_${unit}_ci`;
@@ -1977,13 +2030,11 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
         rightSide = `<button class="claim-btn claim" onclick="claimSlot('${key}', '${dayKey(day)}', '${unit}')">${t('claim')}</button>`;
       }
 
-      const guestCountLine = guests ? `<div style="font-size:0.68rem;color:var(--muted);margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in${combinedE ? ' · <strong>Unit E</strong> (A+B as one)' : ''}</div>` : '';
-      let linenNote = '';
-      if (guests) {
-        if (combinedE && unit === 'B') {
-          // Unit E booking (A+B combined) — set up sofa bed in upstairs apartment (Unit B)
-          linenNote = `<div style="font-size:0.68rem;color:#8a5020;margin-top:0.2rem;">🛏 Set up sofa bed in upstairs living room</div>`;
-        } else if (unit === 'F' && guests >= 3) {
+      const guestCountLine = guests ? `<div style="font-size:0.68rem;color:var(--muted);margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in${eToday ? ' · <strong>Unit E</strong> (A+B as one)' : ''}</div>` : '';
+      // Unit E check-in next (A+B as one): Unit B living room as 2 single beds, see unitENoteHtml
+      let linenNote = unitENoteHtml(slot, '0.72rem');
+      if (guests && !linenNote) {
+        if (unit === 'F' && guests >= 3) {
           linenNote = `<div style="font-size:0.68rem;color:#8a5020;margin-top:0.2rem;">🛏 Leave out extra linens (air mattress)</div>`;
         } else if (unit === 'A' && guests >= 3 && !combinedE) {
           linenNote = `<div style="font-size:0.68rem;color:#8a5020;margin-top:0.2rem;">🛏 Leave out extra linens (air mattress)</div>`;
@@ -1994,7 +2045,7 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
       const sublabel = nightLabel + ((isMe && !isDone) ? ` · ${t('doneBy')} ${doneBy}` : '');
       slotEl.innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:0.5rem;">
-          <span class="slot-unit">Unit ${unit}</span>
+          <span class="slot-unit">Unit ${unit}${eToday && unit !== 'E' ? ' <span style="font-size:0.65rem;opacity:0.8;">→ E</span>' : ''}</span>
           <span class="slot-label" style="flex:1;">${sublabel}</span>
           <span style="flex-shrink:0;">${rightSide}</span>
         </div>
@@ -2653,7 +2704,8 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
     const grid = document.createElement('div');
     grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:0.4rem;padding:0.6rem;';
 
-    for (const { unit, status, nights, guests, combined } of unitRows) {
+    for (const row of unitRows) {
+      const { unit, status, nights, guests, combined } = row;
       const cfg = STATUS_CONFIG[status] || STATUS_CONFIG.open;
       const isCheckout = status === 'checkout' || status === 'both';
       const isCheckin  = status === 'checkin'  || status === 'both';
@@ -2761,7 +2813,12 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
       }
 
       let sofaBedWarning = '';
-      if (isCheckin && guests) {
+      if (isCheckout && row.eCheckin) {
+        // Cleaning before a Unit E check-in: the cleaner sets up for E
+        sofaBedWarning = unitENoteHtml(row, '0.63rem');
+      } else if (unit === 'E' && isCheckin) {
+        sofaBedWarning = `<div style="font-size:0.63rem;color:#8a5020;margin-top:0.15rem;">🛏 ${t('unitESetup')}</div>`;
+      } else if (isCheckin && guests) {
         if ((unit === 'A' || unit === 'F') && guests >= 3) {
           sofaBedWarning = `<div style="font-size:0.63rem;color:#8a5020;margin-top:0.15rem;">🛏 Leave out extra linens (air mattress)</div>`;
         } else if (unit === 'C' && guests >= 3) {
@@ -2860,8 +2917,13 @@ async function sameDayTextPrompt(date, unit, cleanerName) {
     phone = snap.exists() ? String(snap.data().phone || '').replace(/\D/g, '') : '';
   } catch (e) { /* no phone: the banner still shows */ }
   const doneBy = checkinTimes[`${date}_${unit}_ci`] || DEFAULT_CHECKIN;
+  let eNote = '';
+  try {
+    const e = withUnitE(await fetchAllICals(), new Date(date + 'T00:00:00'), { unit });
+    if (e.eToday) eNote = ` Unit E (A and B together) checks in today, so please set up the Unit B living room as 2 single beds.`;
+  } catch (e) { /* calendar unreadable: plain text */ }
   const text = `Hi ${cleanerName}! You're now cleaning Unit ${unit} today, done by ${doneBy}. ` +
-               `Checkout is at 11 AM. What time are you planning to arrive?`;
+               `Checkout is at 11 AM.${eNote} What time are you planning to arrive?`;
   return { phone, text };
 }
 
@@ -3879,13 +3941,14 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
 
   const mySlots = [];
   for (const { day, checkouts } of slots) {
-    for (const { unit, nights, guests, combinedE } of checkouts) {
+    for (const c of checkouts) {
+      const { unit } = c;
       const key = slotKey(day, unit);
       if (claims[key] && claims[key].cleaner === currentUser.name) {
         // Skip if already completed (key format matches history doc id: YYYY-MM-DD_UNIT)
         const histKey = `${dayKey(day)}_${unit}`;
         if (completedKeys.has(histKey)) continue;
-        mySlots.push({ day, unit, nights, guests, key, combinedE });
+        mySlots.push({ ...c, day, key });
       }
     }
   }
@@ -3913,7 +3976,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
     const nights = getNights(icals[unit]||[], day) || (isAB ? getNights(icals['E']||[], day) : null);
     const icalGuests = getGuests(icals[unit]||[], day) || (isAB ? getGuests(icals['E']||[], day) : null);
     const combinedE = isAB && (eStatus === 'checkout' || eStatus === 'both') && !icalStatus;
-    mySlots.push({ day, unit, nights, guests: guestsFor(day, unit, icalGuests), key, combinedE });
+    mySlots.push(withUnitE(icals, day, { day, unit, nights, guests: guestsFor(day, unit, icalGuests), key, combinedE }));
   }
   mySlots.sort((a, b) => a.day - b.day || a.unit.localeCompare(b.unit));
 
@@ -3939,11 +4002,12 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
       return `<div style="margin-top:0.5rem;padding:0.4rem 0.6rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;font-size:0.8rem;font-weight:600;color:#7a5700;">${msg}</div>`;
     };
 
-    for (const { day, unit, nights, guests, combinedE } of todaySlots) {
+    for (const slot of todaySlots) {
+      const { day, unit, nights, guests, combinedE, eToday } = slot;
       const nightLabel = (nights && _acc === 'full') ? ` · ${nights} night${nights===1?'':'s'}` : '';
       const ciKey = `${dayKey(day)}_${unit}_ci`;
       const doneBy = checkinTimes[ciKey] || DEFAULT_CHECKIN;
-      const unitDisplay = combinedE ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
+      const unitDisplay = (combinedE || eToday) && unit !== 'E' ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
       const guestLine = guests ? `<div style="font-size:0.82rem;color:#2a5a8c;margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in · by ${doneBy}</div>` : '';
       const coverSrc = (UNIT_CHECKLISTS[unit]||{}).coverPhoto || '';
       const coverHtml = coverSrc ? `<img src="${coverSrc}" style="width:72px;height:72px;object-fit:cover;border-radius:8px;flex-shrink:0;border:2px solid rgba(255,255,255,0.6);" />` : '';
@@ -3959,8 +4023,8 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
           </div>
           ${coverHtml}
         </div>
-        ${linenWarning(unit, guests)}
-        <button class="open-checklist" onclick="openChecklist('${unit}','${dayKey(day)}','${nights||0}','${guests||0}','${combinedE?'E':''}')">
+        ${unitENoteHtml(slot) || linenWarning(unit, guests)}
+        <button class="open-checklist" onclick="openChecklist('${unit}','${dayKey(day)}','${nights||0}','${guests||0}','${(combinedE || eToday)?'E':''}')">
           ${t('openChecklist')}
         </button>`;
       area.appendChild(card);
@@ -3979,11 +4043,12 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
     const nextDay = upcomingSlots[0].day;
     const nextDaySlots = upcomingSlots.filter(s => sameDay(s.day, nextDay));
     const dateLabel = formatDay(nextDay);
-    for (const { day, unit, nights, guests, combinedE } of nextDaySlots) {
+    for (const slot of nextDaySlots) {
+      const { day, unit, nights, guests, combinedE, eToday } = slot;
       const nightLabel = (nights && _acc === 'full') ? ` · ${nights} night${nights===1?'':'s'}` : '';
       const ciKey = `${dayKey(day)}_${unit}_ci`;
       const doneBy = checkinTimes[ciKey] || DEFAULT_CHECKIN;
-      const unitDisplay = combinedE ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
+      const unitDisplay = (combinedE || eToday) && unit !== 'E' ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
       const guestLine = guests ? `<div style="font-size:0.82rem;color:#2a5a8c;margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in · by ${doneBy}</div>` : '';
       const coverSrc = (UNIT_CHECKLISTS[unit]||{}).coverPhoto || '';
       const coverHtml = coverSrc ? `<img src="${coverSrc}" style="width:72px;height:72px;object-fit:cover;border-radius:8px;flex-shrink:0;border:2px solid rgba(255,255,255,0.6);" />` : '';
@@ -3999,7 +4064,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
           </div>
           ${coverHtml}
         </div>
-        ${linenWarning(unit, guests)}
+        ${unitENoteHtml(slot) || linenWarning(unit, guests)}
         <button class="open-checklist" disabled style="opacity:0.4;cursor:not-allowed;" title="Only available on the day of the clean">
           ${t('openChecklist')}
         </button>
@@ -4015,13 +4080,15 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
     return;
   }
   list.innerHTML = '';
-  for (const { day, unit, nights, guests, combinedE } of upcomingSlots) {
+  for (const upSlot of upcomingSlots) {
+    const { day, unit, nights, guests, combinedE, eCheckin, eToday } = upSlot;
     const row = document.createElement('div');
     row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:0.5rem 0;border-bottom:1px solid var(--border);';
     const dateLabel = formatDay(day);
     const nightLabel = (nights && _acc === 'full') ? `<span style="color:var(--muted);font-size:0.72rem;"> · ${nights}n</span>` : '';
-    const unitLabel = combinedE ? `Unit ${unit} <span style="color:var(--muted);font-size:0.7rem;">(Unit E)</span>` : `Unit ${unit}`;
-    row.innerHTML = `<span>${dateLabel} — ${unitLabel}${nightLabel}</span>
+    const unitLabel = (combinedE || eToday) && unit !== 'E' ? `Unit ${unit} <span style="color:var(--muted);font-size:0.7rem;">(Unit E)</span>` : `Unit ${unit}`;
+    const eLine = eCheckin ? `<div style="font-size:0.7rem;color:#7a5700;margin-top:0.15rem;">🛏 ${unitEHeadline(upSlot)}: ${t('unitESetup')}</div>` : '';
+    row.innerHTML = `<span>${dateLabel} — ${unitLabel}${nightLabel}${eLine}</span>
       <button disabled title="Only available on the day of the clean"
         style="font-family:'DM Mono',monospace;font-size:0.68rem;padding:0.25rem 0.6rem;border:1px solid var(--border);border-radius:3px;background:var(--paper);cursor:not-allowed;opacity:0.4;touch-action:manipulation;">${t('checklist')}</button>`;
     list.appendChild(row);
@@ -4420,10 +4487,12 @@ async function showClStagingHint(unit, date) {
       || ((unit === 'A' || unit === 'B') && (eStatus === 'checkin' || eStatus === 'both'));
 
     const guests = clState.guests || 0;
+    // Unit E (A+B as one) is the next check-in: the setup note goes at the top
+    const eSlot = withUnitE(icals, cleanDay, { unit, guests });
 
-    // Look up check-in time from cache
-    const ciKey = `${date}_${unit}_ci`;
-    const checkinTime = checkinTimes[ciKey] || DEFAULT_CHECKIN;
+    // Look up check-in time from cache (Unit E's own time when E checks in today)
+    const ciKey = `${date}_${eSlot.eToday ? 'E' : unit}_ci`;
+    const checkinTime = checkinTimes[ciKey] || checkinTimes[`${date}_${unit}_ci`] || DEFAULT_CHECKIN;
 
     if (hasCheckin) {
       // Big headline: unit + guest count + time
@@ -4431,14 +4500,16 @@ async function showClStagingHint(unit, date) {
         ? `<span style="font-size:1.1rem;font-weight:700;">👥 ${guests} guest${guests!==1?'s':''}</span>`
         : '';
       const headline = `
-        <div style="font-size:1rem;font-weight:700;margin-bottom:0.3rem;">📋 Unit ${unit} — Check-in today</div>
+        <div style="font-size:1rem;font-weight:700;margin-bottom:0.3rem;">📋 ${eSlot.eToday && unit !== 'E' ? `Unit E (A+B together) — Check-in today · you're cleaning Unit ${unit}` : `Unit ${unit} — Check-in today`}</div>
         <div style="font-size:0.95rem;margin-bottom:0.1rem;">
           ${guestCount}${guests ? ' &nbsp;·&nbsp; ' : ''}🕐 Check-in at <strong>${checkinTime}</strong>
         </div>`;
 
       // Extra linen + towel reminder for 3+ guests in A, C, F
       let linenReminder = '';
-      if (guests >= 3 && (unit === 'A' || unit === 'C' || unit === 'F')) {
+      if (eSlot.eToday) {
+        linenReminder = unitENoteHtml(eSlot, '0.88rem');
+      } else if (guests >= 3 && (unit === 'A' || unit === 'C' || unit === 'F')) {
         let extraSetup = '';
         if (unit === 'C') {
           extraSetup = 'set out <strong>extra linens for the sofa bed</strong>';
@@ -4465,7 +4536,7 @@ async function showClStagingHint(unit, date) {
       el.style.borderColor = '#ccc';
       el.innerHTML = `<strong>No check-in today — close up when done</strong><br>
         💡 Turn off all lights<br>
-        🌡️ Turn the thermostat <strong>down</strong>`;
+        🌡️ Turn the thermostat <strong>down</strong>${unitENoteHtml(eSlot, '0.85rem')}`;
     }
     el.style.display = 'block';
   } catch(e) { /* silent — don't block the checklist */ }
@@ -4685,12 +4756,12 @@ function updateProgress(unit) {
             bannerEl.style.background = '#eef4ee';
             bannerEl.style.borderColor = '#5a8a6a';
             bannerEl.innerHTML = `<div style="font-weight:700;margin-bottom:0.4rem;">${t('checkinBannerTitle')}</div>
-              <div style="line-height:1.6;">${t('checkinBannerBody')}</div>`;
+              <div style="line-height:1.6;">${t('checkinBannerBody')}</div>${unitENoteHtml(withUnitE(icals, cleanDay, { unit: clState.unit }), '0.84rem')}`;
           } else {
             bannerEl.style.background = '#f5f5f5';
             bannerEl.style.borderColor = '#ccc';
             bannerEl.innerHTML = `<div style="font-weight:700;margin-bottom:0.4rem;">${t('nocheckBannerTitle')}</div>
-              <div style="line-height:1.6;">${t('nocheckBannerBody')}</div>`;
+              <div style="line-height:1.6;">${t('nocheckBannerBody')}</div>${unitENoteHtml(withUnitE(icals, cleanDay, { unit: clState.unit }), '0.84rem')}`;
           }
           bannerEl.style.display = 'block';
         } catch(e) { /* silent */ }

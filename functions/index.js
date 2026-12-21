@@ -370,9 +370,13 @@ function cleaningPhrase(units, doneByOf) {
   return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]} today`;
 }
 
-function reminderText(name, units, doneByOf) {
+// Unit E is A and B booked as one. On a day E checks in, whoever cleans A, B or E sets it up
+// for E (Unit B living room as 2 single beds). Same sentence as the app and scripts/morning-reminders.mjs.
+const UNIT_E_NOTE = 'Unit E (A and B together) checks in today, so please set up the Unit B living room as 2 single beds.';
+function reminderText(name, units, doneByOf, eCheckinToday = false) {
+  const eNote = eCheckinToday && [...units].some(u => u === 'A' || u === 'B' || u === 'E') ? ` ${UNIT_E_NOTE}` : '';
   return `Good morning ${name}! You're cleaning ${cleaningPhrase(units, doneByOf)}. ` +
-         `Checkout is at ${CHECKOUT_TIME}. What time are you planning to arrive?`;
+         `Checkout is at ${CHECKOUT_TIME}.${eNote} What time are you planning to arrive?`;
 }
 
 async function morningAlertsAlreadySent(todayKey) {
@@ -435,9 +439,10 @@ async function runMorningReminder(icals) {
   const cleanersSnap = await db.collection('cleaners').get();
   cleanersSnap.forEach(d => { phones[d.id] = String(d.data().phone || '').replace(/\D/g, ''); });
 
+  const eCheckinToday = ['checkin', 'both'].includes(classifyDay(icals['E'] || [], today));
   for (const name of Object.keys(byCleaner).sort()) {
     const units = byCleaner[name];
-    const text  = reminderText(name, units, doneByOf);
+    const text  = reminderText(name, units, doneByOf, eCheckinToday);
     const phone = phones[name.toLowerCase()] || '';
     const actions = phone ? { Actions: `view, Text ${name}, sms:${phone}&body=${encodeURIComponent(text)}, clear=true` } : {};
     await notifySatoru(
