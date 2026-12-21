@@ -1326,8 +1326,11 @@ function unitECheckinAfter(icals, day, unit) {
 // Adds eCheckin (Unit E check-in day or null) and eToday (it is the cleaning day) to a cleaning.
 // On the day E checks in, the guest count shown is Unit E's.
 function withUnitE(icals, day, slot) {
-  const eCheckin = unitECheckinAfter(icals, day, slot.unit);
-  const eToday = !!eCheckin && sameDay(eCheckin, day);
+  // Only on the day Unit E checks in: before that, A or B can still get their own bookings
+  // and cleanings, so an earlier cleaning shows nothing about Unit E (Satoru, Dec 21).
+  const next = unitECheckinAfter(icals, day, slot.unit);
+  const eToday = !!next && sameDay(next, day);
+  const eCheckin = eToday ? next : null;
   const out = { ...slot, eCheckin, eToday };
   if (eToday && slot.unit !== 'E') out.guests = guestsFor(day, 'E', getGuests(icals['E'] || [], day)) || slot.guests;
   return out;
