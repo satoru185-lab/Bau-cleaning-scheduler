@@ -96,6 +96,25 @@ const blockText = (page, root, label) => page.evaluate(([root, label]) => {
   await s.ctx.close();
 }
 
+
+// ── Olivia on Jan 1: Unit E checks out, nobody checks in as Unit E that day ──
+{
+  const s = await open({ name: 'Olivia', role: 'cleaner', accessLevel: 'standard', scheduleDays: 14 }, { at: '2027-01-01T15:00:00Z' });
+  await s.page.waitForFunction(() => document.querySelector('#next-clean-area .next-clean-card'), null, { timeout: 90000 });
+  await s.page.waitForTimeout(3000);
+  const card = await s.page.evaluate(() => document.getElementById('next-clean-area').innerText.replace(/\s+/g, ' '));
+  console.log('OLIVIA home Jan 1:', card);
+  ok(/Unit A/.test(card) && !/\(Unit E\)|checks in today|Use the Unit E checklist/.test(card), 'Jan 1: no Unit E check-in wording, no Unit E checklist line');
+  await s.page.screenshot({ path: 'olivia-home-jan1.png' });
+  await s.page.locator('#next-clean-area .next-clean-card', { hasText: 'Unit A' }).first().locator('button.open-checklist').click();
+  await s.page.waitForTimeout(2000);
+  const cl = await s.page.evaluate(() => JSON.parse(localStorage.getItem('clState_Olivia') || '{}'));
+  console.log('clState:', JSON.stringify(cl));
+  ok(cl.unit === 'A' && cl.checklistUnit === 'A', 'Jan 1: Unit A cleaning opens the Unit A checklist');
+  ok(s.errors.length === 0, 'Olivia: no page errors ' + s.errors.join(' | '));
+  await s.ctx.close();
+}
+
 // ── Tokyo time admin loads without errors ──
 {
   const s = await open({ name: 'Satoru', role: 'admin' }, { tz: 'Asia/Tokyo' });
