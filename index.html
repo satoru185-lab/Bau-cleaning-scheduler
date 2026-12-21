@@ -2558,6 +2558,9 @@ const STATUS_CONFIG = {
   unavailable: { label: 'N/A (Unit E)',   bg: '#f0ece4', border: '#c8b89a', color: '#a08060' },
 };
 
+// Admin Schedule: checkout with no cleaner assigned yet (soft red, not alarm red)
+const UNCOVERED_STYLE = { label: 'Needs cleaner', bg: '#fde8e4', border: '#e07a68', color: '#a8321e', selectBg: '#fff4f1' };
+
 function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container, completedKeys = new Set(), stagedKeys = new Set()) {
   // backward compat: if checkoutSlots is actually claims object (old call signature), shift args
   if (checkoutSlots && !Array.isArray(checkoutSlots)) {
@@ -2679,6 +2682,7 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
       ${Object.entries(STATUS_CONFIG).map(([k,v]) =>
         `<span style="font-size:0.68rem;padding:0.2rem 0.6rem;border-radius:3px;background:${v.bg};border:1px solid ${v.border};color:${v.color};">${v.label}</span>`
       ).join('')}
+      <span style="font-size:0.68rem;padding:0.2rem 0.6rem;border-radius:3px;background:${UNCOVERED_STYLE.bg};border:1.5px solid ${UNCOVERED_STYLE.border};color:${UNCOVERED_STYLE.color};font-weight:700;">⚠ ${UNCOVERED_STYLE.label}</span>
       <button onclick="(function(){window._adminShowPast=!window._adminShowPast;document.getElementById('admin-schedule').dispatchEvent(new Event('rerender'));setTimeout(()=>{const a=document.getElementById('admin-today-anchor');if(a)a.scrollIntoView({behavior:'smooth',block:'start'});},400);})();"
         style="margin-left:auto;font-family:'DM Mono',monospace;font-size:0.68rem;padding:0.2rem 0.6rem;border:1px solid var(--border);border-radius:3px;background:var(--paper);color:var(--muted);cursor:pointer;">
         ${showPast ? '⬆ Hide past' : '⬇ Show past'}
@@ -2721,8 +2725,10 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
 
       const isStaged = stagedKeys.has(histKey);
       const cell = document.createElement('div');
-      const cellBg = isDone ? '#d4edda' : isStaged ? '#eef4ee' : cfg.bg;
-      const cellBorder = isDone ? '#2a6b4a' : isStaged ? '#5a8a6a' : cfg.border;
+      // A checkout today or later with no cleaner yet: soft red so uncovered days stand out
+      const needsCleaner = isCheckout && !claim && !isDone && !isPastDay;
+      const cellBg = isDone ? '#d4edda' : isStaged ? '#eef4ee' : needsCleaner ? UNCOVERED_STYLE.bg : cfg.bg;
+      const cellBorder = isDone ? '#2a6b4a' : isStaged ? '#5a8a6a' : needsCleaner ? UNCOVERED_STYLE.border : cfg.border;
       cell.style.cssText = `background:${cellBg};border:2px solid ${cellBorder};border-radius:4px;padding:0.5rem 0.6rem;font-size:0.75rem;${isDone ? 'position:relative;' : ''}`;
 
       // Check-in time dropdown (shown on checkin and both tiles)
@@ -2779,8 +2785,9 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
                  </div>
                </div>`
             : adminCleanerNames.length > 0
-              ? `<select onchange="adminAssign('${key}','${dayKey(day)}','${unit}',this.value)"
-                  style="margin-top:0.35rem;width:100%;font-family:'DM Mono',monospace;font-size:0.68rem;padding:0.2rem 0.3rem;border:1px solid ${cfg.border};border-radius:3px;background:white;cursor:pointer;">
+              ? `${needsCleaner ? `<div class="needs-cleaner-label" style="margin-top:0.35rem;color:${UNCOVERED_STYLE.color};font-size:0.7rem;font-weight:700;">⚠ Needs a cleaner</div>` : ''}
+                <select class="admin-assign-select${needsCleaner ? ' needs-cleaner' : ''}" onchange="adminAssign('${key}','${dayKey(day)}','${unit}',this.value)"
+                  style="margin-top:${needsCleaner ? '0.2rem' : '0.35rem'};width:100%;font-family:'DM Mono',monospace;font-size:0.68rem;padding:0.2rem 0.3rem;border:${needsCleaner ? `1.5px solid ${UNCOVERED_STYLE.border}` : `1px solid ${cfg.border}`};border-radius:3px;background:${needsCleaner ? UNCOVERED_STYLE.selectBg : 'white'};color:${needsCleaner ? UNCOVERED_STYLE.color : 'inherit'};font-weight:${needsCleaner ? '700' : '400'};cursor:pointer;">
                   <option value="">Assign…</option>${options}
                 </select>`
               : '';
