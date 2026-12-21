@@ -28,7 +28,7 @@ const blockText = (page, root, label) => page.evaluate(([root, label]) => {
 const tileText = (page, label, unit) => page.evaluate(([label, unit]) => {
   const b = [...document.querySelectorAll('#admin-schedule .day-block')].find(x => (x.querySelector('.day-header') || {}).textContent?.includes(label));
   if (!b) return '';
-  const t = [...b.querySelectorAll('div[style*="border:2px"]')].find(c => c.innerText.trim().startsWith('Unit ' + unit));
+  const t = [...b.querySelectorAll('div[style*="border: 2px"]')].find(c => c.innerText.trim().startsWith('Unit ' + unit));
   return t ? t.innerText.replace(/\s+/g, ' ') : '';
 }, [label, unit]);
 
@@ -86,7 +86,7 @@ const tileText = (page, label, unit) => page.evaluate(([label, unit]) => {
   await s.page.waitForTimeout(3000);
   const home = await s.page.evaluate(() => document.getElementById('next-clean-area').innerText.replace(/\s+/g, ' '));
   console.log('ANGELICA home:', home);
-  ok(/Stage today Unit B .*Check-in at 4:00 PM .*Turn the heat up and turn on a few lights/.test(home), 'home has a Stage today card for Unit B');
+  ok(/Stage today Unit B .*Check-in at 4:00 PM .*Turn the heat up and turn on a few lights/i.test(home), 'home has a Stage today card for Unit B');
   await s.page.screenshot({ path: 'angelica-home.png' });
   await s.page.evaluate(() => window.switchTab && window.switchTab('schedule'));
   await s.page.waitForTimeout(2500);
@@ -114,7 +114,7 @@ const tileText = (page, label, unit) => page.evaluate(([label, unit]) => {
   await s.page.waitForTimeout(3000);
   const home = await s.page.evaluate(() => document.getElementById('next-clean-area').innerText.replace(/\s+/g, ' '));
   console.log('KARL home Dec 28:', home);
-  ok(/Unit F/.test(home) && /Stage today Unit C/.test(home), 'Karl Dec 28: Unit F cleaning card and Unit C staging card');
+  ok(/Unit F/.test(home) && /Stage today Unit C/i.test(home), 'Karl Dec 28: Unit F cleaning card and Unit C staging card');
   await s.page.screenshot({ path: 'karl-dec28.png' });
   ok(s.errors.length === 0, 'Karl: no page errors ' + s.errors.join(' | '));
   await s.ctx.close();

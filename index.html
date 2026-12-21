@@ -3134,7 +3134,8 @@ window.markStaged = async function(histKey, date, unit) {
   try {
     const { doc, setDoc } = window._fb;
     const by = (currentUser && currentUser.name) || 'admin';
-    await setDoc(doc(db, 'staged', histKey), {
+    // The page shows it at once from its local copy; the save finishes when the phone has signal
+    const saved = setDoc(doc(db, 'staged', histKey), {
       date, unit,
       stagedBy: by,
       stagedAt: new Date().toISOString()
@@ -3144,6 +3145,7 @@ window.markStaged = async function(histKey, date, unit) {
     if (currentUser && currentUser.role === 'cleaner') {
       notifySatoru(`🏠 Unit ${unit} staged`, `${by} staged Unit ${unit} for the check-in on ${dateLabel}.`, 'house');
     }
+    await saved;
   } finally {
     _adminBusy.delete('stage_' + histKey);
   }
@@ -3158,15 +3160,16 @@ window.adminAssignStaging = async function(key, date, unit, value) {
     const { doc, setDoc, deleteDoc } = window._fb;
     const dateLabel = _adminDateLabel(date);
     if (value === '__auto') {
-      await deleteDoc(doc(db, 'staging', key));
+      deleteDoc(doc(db, 'staging', key)).catch(e => console.warn('staging pick reset failed', e));
       logActivity('admin_assign', `Staging Unit ${unit} · ${dateLabel} back to that day's cleaner`, { unit, date });
       return;
     }
-    await setDoc(doc(db, 'staging', key), {
+    // Shown at once from the page's local copy; the save finishes in the background
+    setDoc(doc(db, 'staging', key), {
       cleaner: value, day: date, unit,
       assignedAt: new Date().toISOString(),
       assignedBy: (currentUser && currentUser.name) || 'admin'
-    });
+    }).catch(e => console.warn('staging pick save failed', e));
     logActivity('admin_assign', `${value} to stage Unit ${unit} · ${dateLabel}`, { unit, date, cleaner: value });
     // Today, after the 9 AM reminder went out: offer a one-tap text to that cleaner
     if (date === nyDateKey()) {
