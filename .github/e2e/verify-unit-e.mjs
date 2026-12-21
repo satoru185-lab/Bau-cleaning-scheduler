@@ -38,7 +38,7 @@ const blockText = (page, root, label) => page.evaluate(([root, label]) => {
   console.log('ADMIN Dec 22:', d22); console.log('ADMIN Dec 23:', d23); console.log('ADMIN Dec 27:', d27); console.log('ADMIN Dec 30:', d30);
   ok(/Unit B .*Unit E checks in on Sun, Dec 27 \(A\+B together\).*2 single beds.*Use the Unit E checklist/.test(d27), 'admin Dec 27 Unit B cleaning shows the Unit E setup note');
   ok(/Unit E .*Set up the Unit B living room as 2 single beds/.test(d27), 'admin Dec 27 Unit E check-in tile shows the bed setup');
-  ok(/Next check-in is Unit E on Sun, Dec 27/.test(d22), 'admin Dec 22 Unit A cleaning says the next check-in is Unit E');
+  ok(/Unit A .*Checkout/.test(d22) && !/Unit E|single beds/.test(d22), 'admin Dec 22 Unit A cleaning (E checks in Dec 27) has no Unit E note');
   ok(!/Unit E|single beds/.test(d23), 'admin Dec 23 Unit B (a Unit B guest comes next) has no Unit E note');
   ok(/Unit E checks in on Wed, Dec 30/.test(d30), 'admin Dec 30 Unit E back-to-back cleaning shows the note');
   await s.page.evaluate(() => [...document.querySelectorAll('#admin-schedule .day-block')].find(x => x.textContent.includes('Dec 27'))?.scrollIntoView());
@@ -104,7 +104,7 @@ const blockText = (page, root, label) => page.evaluate(([root, label]) => {
   await s.page.waitForTimeout(3000);
   const card = await s.page.evaluate(() => document.getElementById('next-clean-area').innerText.replace(/\s+/g, ' '));
   console.log('OLIVIA home Jan 1:', card);
-  ok(/Unit A/.test(card) && !/\(Unit E\)|checks in today|Use the Unit E checklist/.test(card), 'Jan 1: no Unit E check-in wording, no Unit E checklist line');
+  ok(/Unit A/.test(card) && !/Unit E|single beds/.test(card), 'Jan 1: no Unit E note at all (E checks in Jan 15)');
   await s.page.screenshot({ path: 'olivia-home-jan1.png' });
   await s.page.locator('#next-clean-area .next-clean-card', { hasText: 'Unit A' }).first().locator('button.open-checklist').click();
   await s.page.waitForTimeout(2000);
