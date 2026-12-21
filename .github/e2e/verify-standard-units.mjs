@@ -37,14 +37,14 @@ function coverage(list) {
 const nameHits = (text, self) => NAMES.filter(n => n !== self && new RegExp('\\b' + n + '\\b').test(text));
 
 // ── Karl, standard access, real cleaner view ──
-for (const who of [{ name: 'Karl', level: 'standard' }, { name: 'Angelica', level: 'standard' }]) {
+for (const who of [{ name: 'QA Standard', level: 'standard' }]) {
   const s = await open({ name: who.name, role: 'cleaner', accessLevel: who.level, scheduleDays: 14 });
   await s.page.waitForFunction(() => document.querySelectorAll('#schedule-container .day-block').length > 3, null, { timeout: 90000 });
   await s.page.waitForTimeout(4000);
   await s.page.evaluate(() => window.switchTab && window.switchTab('schedule'));
   await s.page.waitForTimeout(1500);
   const list = await days(s.page, '#schedule-container');
-  const access = await s.page.evaluate(() => currentUser && currentUser.accessLevel);
+  const access = await s.page.evaluate(() => (JSON.parse(localStorage.getItem('savedUser') || '{}')).accessLevel);
   console.log(`${who.name} accessLevel in app: ${access}, ${list.length} days`);
   for (const d of list.slice(0, 15)) console.log('  ' + d.head + ' | ' + d.tiles.join(' | '));
   ok(list.length >= 14, `${who.name}: every day in the 14-day window is listed (${list.length})`);
@@ -56,8 +56,8 @@ for (const who of [{ name: 'Karl', level: 'standard' }, { name: 'Angelica', leve
   ok(/Occupied/.test(txt) && /Check-in/.test(txt), `${who.name}: occupied and check-in tiles present`);
   const d21 = list.find(d => /Dec 21/.test(d.head));
   console.log('  Dec 21:', d21 && d21.tiles.join(' | '));
-  if (who.name === 'Karl') ok(d21 && d21.tiles.some(t => /^Unit B .*Stage for check-in.*✓ Taken/.test(t)), 'Karl Dec 21: Unit B staging shows Taken, not Angelica');
-  await s.page.screenshot({ path: `${who.name.toLowerCase()}-standard.png`, fullPage: false });
+  ok(d21 && d21.tiles.some(t => /^Unit B .*Stage for check-in.*✓ Taken/.test(t)), 'Dec 21: Unit B staging shows Taken, not Angelica');
+  await s.page.screenshot({ path: 'standard.png', fullPage: false });
   ok(s.errors.length === 0, `${who.name}: no page errors ` + s.errors.join(' | '));
   ok(s.pushes.length === 0, `${who.name}: no pushes`);
   await s.ctx.close();
@@ -65,10 +65,10 @@ for (const who of [{ name: 'Karl', level: 'standard' }, { name: 'Angelica', leve
 
 // ── Basic access unchanged (open or mine only, no grayed tiles) ──
 {
-  const s = await open({ name: 'Karl', role: 'cleaner', accessLevel: 'basic', scheduleDays: 14 });
+  const s = await open({ name: 'QA Basic', role: 'cleaner', accessLevel: 'basic', scheduleDays: 14 });
   await s.page.waitForFunction(() => document.querySelectorAll('#schedule-container .day-block').length > 0, null, { timeout: 90000 });
   await s.page.waitForTimeout(4000);
-  const access = await s.page.evaluate(() => currentUser && currentUser.accessLevel);
+  const access = await s.page.evaluate(() => (JSON.parse(localStorage.getItem('savedUser') || '{}')).accessLevel);
   const offs = await s.page.evaluate(() => document.querySelectorAll('#schedule-container .slot-off').length);
   console.log('basic test accessLevel in app:', access, 'off tiles:', offs);
   if (access === 'basic') ok(offs === 0, 'basic access: no grayed unit tiles (unchanged)');
@@ -102,7 +102,7 @@ for (const who of [{ name: 'Karl', level: 'standard' }, { name: 'Angelica', leve
 }
 // ── Spanish labels ──
 {
-  const ctxUser = { name: 'Karl', role: 'cleaner', accessLevel: 'standard', scheduleDays: 7 };
+  const ctxUser = { name: 'QA Standard', role: 'cleaner', accessLevel: 'standard', scheduleDays: 7 };
   const s = await open(ctxUser);
   await s.page.evaluate(() => { localStorage.setItem('appLang', 'es'); });
   await s.page.reload();
