@@ -812,6 +812,14 @@ const TRANSLATIONS = {
     unitECheckinSameDay: (d) => `Unit E checks in on ${d} (A+B together)`,
     unitESetup: 'Set up the Unit B living room as 2 single beds',
     unitEChecklist: 'Use the Unit E checklist',
+    stageTitle: 'Stage for check-in',
+    stageToday: 'Stage today',
+    stageHow: 'Turn the heat up and turn on a few lights before the guests arrive',
+    stageCheckinAt: (t) => `Check-in at ${t}`,
+    stageMark: 'Mark staged ✓',
+    stageDone: '✅ Staged',
+    stageEUnits: (u) => `Unit E (A+B together) checks in: stage ${u}`,
+    stageUpcoming: 'Stage',
   },
   es: {
     signIn: 'Iniciar sesión', signOut: 'Cerrar sesión', yourName: 'Tu nombre', pin: 'PIN',
@@ -863,6 +871,14 @@ const TRANSLATIONS = {
     unitECheckinSameDay: (d) => `La unidad E llega el ${d} (A+B juntas)`,
     unitESetup: 'Prepara la sala de la unidad B con 2 camas individuales',
     unitEChecklist: 'Usa la lista de la unidad E',
+    stageTitle: 'Preparar para check-in',
+    stageToday: 'Preparar hoy',
+    stageHow: 'Sube la calefacción y enciende algunas luces antes de que lleguen los huéspedes',
+    stageCheckinAt: (t) => `Check-in a las ${t}`,
+    stageMark: 'Marcar preparada ✓',
+    stageDone: '✅ Preparada',
+    stageEUnits: (u) => `Llega la unidad E (A+B juntas): prepara ${u}`,
+    stageUpcoming: 'Preparar',
   }
 };
 function t(key, ...args) {
@@ -1351,6 +1367,87 @@ function unitENoteHtml(slot, size = '0.78rem', inChecklist = false) {
   return `<div class="unit-e-note" style="margin-top:0.4rem;padding:0.4rem 0.6rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;font-size:${size};line-height:1.45;color:#5c4300;">
     🏠 <strong>${head}</strong><br>🛏 ${t('unitESetup')}${checklistLine}</div>`;
 }
+// ── Staging (Satoru, Dec 21) ──────────────────────────────
+// A unit with a guest checking in on a day it has no cleaning (it was cleaned earlier and sat
+// empty) still needs staging: heat up, a few lights on. The cleaner who is working that day
+// does it. Same rules as stagingNeeds() in functions/index.js and scripts/morning-reminders.mjs.
+// Unit E (A+B as one) checking in with no Unit E cleaning: stage A and B (the ones not being
+// cleaned that day) as one task, keyed _E, with the Unit B living room as 2 single beds.
+// Returns [{ unit, key, stageUnits, forE, guests }].
+function stagingNeedsOn(icals, day) {
+  const st = u => classifyDay((icals && icals[u]) || [], day);
+  const isOut = s => s === 'checkout' || s === 'both';
+  const eSt = st('E');
+  const out = [];
+  for (const u of ['A', 'B', 'C', 'F']) {
+    if (st(u) !== 'checkin') continue;
+    if ((u === 'A' || u === 'B') && isOut(eSt)) continue; // a Unit E checkout makes A and B cleaning slots
+    out.push({ unit: u, stageUnits: [u], forE: false });
+  }
+  if (eSt === 'checkin') {
+    const free = ['A', 'B'].filter(u => !isOut(st(u)));
+    if (free.length) out.push({ unit: 'E', stageUnits: free, forE: true });
+  }
+  return out.map(it => ({ ...it, key: `${dayKey(day)}_${it.unit}`,
+    guests: guestsFor(day, it.unit, getGuests((icals && icals[it.unit]) || [], day)) }));
+}
+// Units A, B, C and E are at 251 Wall St, Unit F at 245 Wall St
+function stagingBuilding(u) { return u === 'F' ? '245' : '251'; }
+// Default stager: a cleaner with a cleaning that day, preferring one in the same building
+// (most cleanings there, then by name). byCleaner = { name: Set(units) }.
+function pickStager(unit, byCleaner) {
+  const b = stagingBuilding(unit);
+  const score = n => [...byCleaner[n]].filter(u => stagingBuilding(u) === b).length;
+  const names = Object.keys(byCleaner).sort((x, y) => score(y) - score(x) || x.localeCompare(y));
+  return names[0] || null;
+}
+// Who stages: Satoru's pick on the admin Schedule (staging/{key}), else the default above.
+function stagerFor(item, day, checkouts, claims) {
+  const ov = stagingAssign[item.key];
+  if (ov && ov.cleaner) return { cleaner: ov.cleaner, auto: false };
+  const by = {};
+  for (const c of (checkouts || [])) {
+    const cl = claims && claims[slotKey(day, c.unit)];
+    if (cl && cl.cleaner) (by[cl.cleaner] ||= new Set()).add(c.unit);
+  }
+  const name = pickStager(item.unit, by);
+  return name ? { cleaner: name, auto: true } : null;
+}
+function stagingUnitLabel(item) {
+  if (!item.forE) return `Unit ${item.unit}`;
+  return item.stageUnits.length === 2 ? 'Units A and B (Unit E)' : `Unit ${item.stageUnits[0]} (Unit E)`;
+}
+function stagingDoneBy(item) {
+  return checkinTimes[`${item.key}_ci`] || DEFAULT_CHECKIN;
+}
+// Notes under a staging task: what to do, Unit E bed setup, extra linens for 3+ guests
+function stagingNotesHtml(item, size = '0.72rem') {
+  let extra = '';
+  if (item.forE) {
+    const units = item.stageUnits.length === 2 ? (appLang === 'es' ? 'las unidades A y B' : 'Units A and B') : `${appLang === 'es' ? 'la unidad' : 'Unit'} ${item.stageUnits[0]}`;
+    extra = `<div style="margin-top:0.3rem;padding:0.35rem 0.55rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;color:#5c4300;">🏠 <strong>${t('stageEUnits', units)}</strong>${item.stageUnits.includes('B') ? `<br>🛏 ${t('unitESetup')}` : ''}</div>`;
+  } else if (item.guests >= 3 && (item.unit === 'A' || item.unit === 'F')) {
+    extra = `<div style="margin-top:0.2rem;color:#8a5020;">🛏 Leave out extra linens (air mattress)</div>`;
+  } else if (item.guests >= 3 && item.unit === 'C') {
+    extra = `<div style="margin-top:0.2rem;color:#8a5020;">🛏 Leave out extra linens (sofa bed)</div>`;
+  }
+  return `<div class="staging-note" style="font-size:${size};line-height:1.45;margin-top:0.25rem;color:#2a5040;">🌡️💡 ${t('stageHow')}${extra}</div>`;
+}
+// Admin picks (staging) and finished staging (staged), kept live for every screen
+let stagingAssign = {};
+let stagedInfo = {};
+const _stagingWatchers = new Set();
+let _stagingWatchStarted = false;
+function watchStaging(onChange) {
+  if (onChange) _stagingWatchers.add(onChange);
+  if (_stagingWatchStarted) return;
+  _stagingWatchStarted = true;
+  const { collection, onSnapshot } = window._fb;
+  const fire = () => _stagingWatchers.forEach(f => { try { f(); } catch (e) { console.warn('staging redraw failed', e); } });
+  onSnapshot(collection(db, 'staging'), snap => { stagingAssign = {}; snap.forEach(d => { stagingAssign[d.id] = d.data(); }); fire(); });
+  onSnapshot(collection(db, 'staged'), snap => { stagedInfo = {}; snap.forEach(d => { stagedInfo[d.id] = d.data(); }); fire(); });
+}
+
 // A claim's day (YYYY-MM-DD). Claims save it as `day`, not `date`: the live Firebase cleanup job
 // (until its update is deployed) works only on claims with a `date` field, and it deleted every
 // claim for today after 7 PM New York time, finished cleanings included. This page does that
@@ -1741,7 +1838,7 @@ async function getCheckoutSlots() {
     const tbd = rawTbd.sort((a,b) => a.unit.localeCompare(b.unit));
 
     checkouts.sort((a,b) => a.unit.localeCompare(b.unit));
-    result.push({ day, checkouts: checkouts.map(c => withUnitE(icals, day, c)), tbd });
+    result.push({ day, checkouts: checkouts.map(c => withUnitE(icals, day, c)), tbd, staging: stagingNeedsOn(icals, day) });
   }
 
   // Auto-assign runs in the background so it never holds up the schedule
@@ -1858,6 +1955,7 @@ async function getFullSchedule(futureDays = 60, pastDays = 0) {
         } else if (eStatus==='checkout') {
           // E checkout only: A and B get the checkout status so they show as cleaning slots
           if (!status || status==='open') { status = 'checkout'; nights = eNights; guests = eGuests; }
+          else if (status === 'checkin') { status = 'both'; nights = eNights; } // E leaves, A or B's own guest arrives: still a cleaning
         } else if (eActive && (!status || status==='open')) {
           // E occupied (not checkout day): A and B are unavailable
           status = 'unavailable';
@@ -1923,6 +2021,9 @@ async function loadCleanerSchedule() {
     renderHomeTab(slots, latestClaims, completedKeys);
   };
 
+  // Staging picks and finished staging
+  watchStaging(rerender);
+
   // Listen for real-time history updates (completed cleans)
   onSnapshot(collection(db, 'history'), histSnap => {
     completedKeys = new Set();
@@ -1956,9 +2057,12 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
   const today = new Date(); today.setHours(0,0,0,0);
   let todayAnchorSet = false;
 
-  for (const { day, checkouts, tbd } of slots) {
+  for (const { day, checkouts, tbd, staging } of slots) {
     const isPastDay = day < today;
     const isTodayDay = sameDay(day, today);
+    // Staging (check-in with no cleaning): the cleaner who stages sees it; Full Access sees who
+    const visibleStaging = isPastDay ? [] : (staging || []).map(item => ({ item, who: stagerFor(item, day, checkouts, claims) }))
+      .filter(({ who }) => (who && who.cleaner === currentUser.name) || access === 'full');
 
     const visibleSlots = checkouts.filter(({unit}) => {
       const key = slotKey(day, unit);
@@ -1983,12 +2087,13 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
 
     // Preview, Full Access: every unit that has no cleaning slot this day, shown grayed out
     // (Occupied, N/A (Unit E), Check-in or Open), so the whole day is visible at a glance.
-    const shownUnits = new Set([...visibleSlots.map(s => s.unit), ...visibleTbd.map(s => s.unit)]);
+    const shownUnits = new Set([...visibleSlots.map(s => s.unit), ...visibleTbd.map(s => s.unit),
+      ...visibleStaging.flatMap(({ item }) => item.forE ? ['E', ...item.stageUnits] : [item.unit])]);
     const offRows = (allUnitsByDay && !isPastDay)
       ? (allUnitsByDay[dayKey(day)] || []).filter(r => !shownUnits.has(r.unit))
       : [];
 
-    if (visibleSlots.length === 0 && visibleTbd.length === 0 && offRows.length === 0) continue;
+    if (visibleSlots.length === 0 && visibleTbd.length === 0 && visibleStaging.length === 0 && offRows.length === 0) continue;
     const block = document.createElement('div');
     block.className = 'day-block';
     if (isPastDay) block.style.opacity = '0.65';
@@ -2056,6 +2161,29 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
         </div>
         ${guestCountLine}
         ${linenNote}`;
+      slotsDiv.appendChild(slotEl);
+    }
+
+    // Staging tasks: a guest checks in to a unit that has no cleaning today
+    for (const { item, who } of visibleStaging) {
+      const isMe = who && who.cleaner === currentUser.name;
+      const done = !!stagedInfo[item.key];
+      let right;
+      if (done) right = `<span class="slot-claimer mine">${t('stageDone')}</span>`;
+      else if (isMe && isTodayDay) right = `<button class="claim-btn claim stage-btn" onclick="markStaged('${item.key}','${dayKey(day)}','${item.unit}')">${t('stageMark')}</button>`;
+      else if (isMe) right = `<span class="slot-claimer mine">🏠 ${t('stageUpcoming')}</span>`;
+      else right = `<span class="slot-claimer name-tag">${who ? '✓ ' + who.cleaner : '—'}</span>`;
+      const slotEl = document.createElement('div');
+      slotEl.className = 'slot staging-slot';
+      slotEl.dataset.unit = item.unit;
+      slotEl.style.cssText = 'border:1.5px dashed #5a8a6a;background:#eef4ee;flex-direction:column;align-items:stretch;';
+      slotEl.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:0.5rem;">
+          <span class="slot-unit" style="color:#2a5040;">${stagingUnitLabel(item)}</span>
+          <span class="slot-label" style="flex:1;color:#2a5040;">🏠 ${t('stageTitle')} · ${t('doneBy')} ${stagingDoneBy(item)}</span>
+          <span style="flex-shrink:0;">${right}</span>
+        </div>
+        ${stagingNotesHtml(item, '0.68rem')}`;
       slotsDiv.appendChild(slotEl);
     }
 
@@ -2544,6 +2672,8 @@ async function loadAdminSchedule() {
     reRenderAdmin();
   });
 
+  watchStaging(reRenderAdmin);
+
   onSnapshot(collection(db, 'staged'), snap => {
     adminStagedKeys = new Set();
     snap.forEach(d => { adminStagedKeys.add(d.id); });
@@ -2575,6 +2705,12 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
   }
   if (typeof tbdClaims === 'undefined') tbdClaims = {};
   container.innerHTML = '';
+
+  // Staging tasks (check-in with no cleaning) by key, with that day's cleanings for the default pick
+  const stagingByKey = {};
+  for (const { day, checkouts, staging } of (checkoutSlots || [])) {
+    for (const item of (staging || [])) stagingByKey[item.key] = { item, day, checkouts };
+  }
 
   // Summary counts
   let totalCheckouts = 0, claimedCount = 0, doneCount = 0;
@@ -2806,9 +2942,36 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
         </div>`;
       }
 
-      // Staging button — shown on checkin-only tiles (no checkout, so no cleaning)
+      // Staging — a check-in with no cleaning that day: who stages it (that day's cleaner by
+      // default, or Satoru's pick), a menu to change that, and Mark Staged
       let stagingHtml = '';
-      if (isCheckin && !isCheckout && !isDone) {
+      const stg = !isPastDay ? stagingByKey[histKey] : null;
+      if (stg && !isDone) {
+        const who = stagerFor(stg.item, stg.day, stg.checkouts, claims);
+        const override = stagingAssign[histKey] && stagingAssign[histKey].cleaner;
+        const opts = adminCleanerNames.filter(n => !who || n !== who.cleaner).map(n => `<option value="${n}">${n}</option>`).join('')
+          + (override ? `<option value="__auto">Back to that day's cleaner</option>` : '');
+        const whatLine = stg.item.forE
+          ? `🏠 Stage ${stg.item.stageUnits.length === 2 ? 'A + B' : stg.item.stageUnits[0]} for Unit E${stg.item.stageUnits.includes('B') ? ' · B living room as 2 singles' : ''}`
+          : '🏠 Stage: heat up · lights on';
+        const whoLine = isStaged
+          ? `<span style="color:#2a5040;font-size:0.72rem;font-weight:600;">🏠 Staged &amp; Ready${stagedInfo[histKey] && stagedInfo[histKey].stagedBy ? ` · ${stagedInfo[histKey].stagedBy}` : ''}</span>`
+          : who
+            ? `<div class="stager-name" style="color:#2a5040;font-size:0.78rem;font-weight:700;">${who.cleaner}${who.auto ? ' <span style="font-weight:400;font-size:0.62rem;opacity:0.75;">(cleaning that day)</span>' : ''}</div>`
+            : `<div class="stager-needed" style="color:#8a5a00;font-size:0.7rem;font-weight:700;">⚠ Needs someone to stage</div>`;
+        stagingHtml = `<div class="staging-box" style="margin-top:0.35rem;padding:0.3rem 0.35rem;border:1.5px dashed #5a8a6a;border-radius:4px;background:${who || isStaged ? '#f4f9f4' : '#fff8e1'};">
+            <div style="font-size:0.63rem;color:#2a5040;margin-bottom:0.15rem;">${whatLine}</div>
+            ${whoLine}
+            ${isStaged ? '' : `<div style="display:flex;gap:0.25rem;align-items:center;margin-top:0.2rem;">
+              ${adminCleanerNames.length ? `<select class="admin-stage-select" onchange="adminAssignStaging('${histKey}','${dayKey(day)}','${unit}',this.value)"
+                style="flex:1;min-width:0;font-family:'DM Mono',monospace;font-size:0.66rem;padding:0.15rem 0.2rem;border:1px solid #5a8a6a;border-radius:3px;background:white;cursor:pointer;">
+                <option value="">${who ? 'Change to…' : 'Assign…'}</option>${opts}
+              </select>` : ''}
+              <button class="admin-mark-staged" onclick="markStaged('${histKey}','${dayKey(day)}','${unit}')"
+                style="flex:0 0 auto;font-family:'DM Mono',monospace;font-size:0.66rem;padding:0.15rem 0.35rem;border:1px solid #5a8a6a;border-radius:3px;background:#eef4ee;color:#2a5040;cursor:pointer;font-weight:600;">Staged ✓</button>
+            </div>`}
+          </div>`;
+      } else if (isCheckin && !isCheckout && !isDone && isPastDay) {
         if (isStaged) {
           stagingHtml = `<div style="margin-top:0.35rem;">
             <span style="color:#2a5040;font-size:0.72rem;font-weight:600;">🏠 Staged &amp; Ready</span>
@@ -2966,15 +3129,82 @@ async function _adminRemove(key) {
 
 // ── Staging ───────────────────────────────────────────────
 window.markStaged = async function(histKey, date, unit) {
-  const { doc, setDoc } = window._fb;
-  await setDoc(doc(db, 'staged', histKey), {
-    date, unit,
-    stagedBy: (currentUser && currentUser.name) || 'admin',
-    stagedAt: new Date().toISOString()
-  });
-  const dateLabel = new Date(date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-  logActivity('staged', `Unit ${unit} staged for check-in · ${dateLabel}`, { unit, date });
+  if (_adminBusy.has('stage_' + histKey)) return;
+  _adminBusy.add('stage_' + histKey);
+  try {
+    const { doc, setDoc } = window._fb;
+    const by = (currentUser && currentUser.name) || 'admin';
+    // The page shows it at once from its local copy; the save finishes when the phone has signal
+    const saved = setDoc(doc(db, 'staged', histKey), {
+      date, unit,
+      stagedBy: by,
+      stagedAt: new Date().toISOString()
+    });
+    const dateLabel = new Date(date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    logActivity('staged', `Unit ${unit} staged for check-in · ${dateLabel}${currentUser && currentUser.role === 'cleaner' ? ` — ${by}` : ''}`, { unit, date });
+    if (currentUser && currentUser.role === 'cleaner') {
+      notifySatoru(`🏠 Unit ${unit} staged`, `${by} staged Unit ${unit} for the check-in on ${dateLabel}.`, 'house');
+    }
+    await saved;
+  } finally {
+    _adminBusy.delete('stage_' + histKey);
+  }
 };
+
+// Admin: pick who stages a check-in with no cleaning ('__auto' = back to that day's cleaner)
+window.adminAssignStaging = async function(key, date, unit, value) {
+  if (!value) return;
+  if (_adminBusy.has('stagepick_' + key)) return;
+  _adminBusy.add('stagepick_' + key);
+  try {
+    const { doc, setDoc, deleteDoc } = window._fb;
+    const dateLabel = _adminDateLabel(date);
+    if (value === '__auto') {
+      deleteDoc(doc(db, 'staging', key)).catch(e => console.warn('staging pick reset failed', e));
+      logActivity('admin_assign', `Staging Unit ${unit} · ${dateLabel} back to that day's cleaner`, { unit, date });
+      return;
+    }
+    // Shown at once from the page's local copy; the save finishes in the background
+    setDoc(doc(db, 'staging', key), {
+      cleaner: value, day: date, unit,
+      assignedAt: new Date().toISOString(),
+      assignedBy: (currentUser && currentUser.name) || 'admin'
+    }).catch(e => console.warn('staging pick save failed', e));
+    logActivity('admin_assign', `${value} to stage Unit ${unit} · ${dateLabel}`, { unit, date, cleaner: value });
+    // Today, after the 9 AM reminder went out: offer a one-tap text to that cleaner
+    if (date === nyDateKey()) {
+      const nyHour = Number(new Date().toLocaleString('en-US', { timeZone: 'America/New_York', hour: 'numeric', hour12: false }));
+      if (nyHour >= 9) {
+        let phone = '';
+        try {
+          const { getDoc } = window._fb;
+          const snap = await getDoc(doc(db, 'cleaners', value.toLowerCase()));
+          phone = snap.exists() ? String(snap.data().phone || '').replace(/\D/g, '') : '';
+        } catch (e) { /* no phone: the banner still shows */ }
+        const stg = (adminSlots || []).flatMap(s => s.staging || []).find(i => i.key === key) || { unit, key, stageUnits: [unit], forE: unit === 'E' ? true : false };
+        if (stg.forE && !stg.stageUnits) stg.stageUnits = ['A', 'B'];
+        const text = `Hi ${value}! ${stagingSentence(stg, stagingDoneBy(stg), false)} Thank you!`;
+        const label = stagingUnitLabel(stg);
+        notifySatoru(`🏠 ${value} to stage ${label}`, `${value} will stage ${label} today.`, 'house',
+          phone ? { Actions: `view, Text ${value}, sms:${phone}&body=${encodeURIComponent(text)}, clear=true` } : {});
+        showSmsPrompt(value, phone, unit, dateLabel, text, `🏠 <strong>${value}</strong> now stages ${label} today`);
+      }
+    }
+  } finally {
+    _adminBusy.delete('stagepick_' + key);
+  }
+};
+
+// Same sentence as the 9 AM text (functions/index.js stagingSentence)
+function stagingSentence(item, checkinTime, alsoCleaning) {
+  const too = alsoCleaning ? ' too' : '';
+  if (item.forE) {
+    const units = item.stageUnits.length === 2 ? 'Units A and B' : `Unit ${item.stageUnits[0]}`;
+    const beds = item.stageUnits.includes('B') ? ', and set up the Unit B living room as 2 single beds' : '';
+    return `Unit E (A and B together) checks in today at ${checkinTime}, so please stage ${units}${too}: turn the heat up, turn on a few lights${beds}.`;
+  }
+  return `Unit ${item.unit} has a guest checking in today at ${checkinTime}, so please stage it${too}: turn the heat up and turn on a few lights.`;
+}
 
 // ── Check-in time management ──────────────────────────────
 const CHECKIN_TIMES = ['12:00 PM','1:00 PM','2:00 PM','3:00 PM','4:00 PM','5:00 PM','6:00 PM'];
@@ -3178,6 +3408,7 @@ window.renderPreviewSchedule = async function renderPreviewSchedule() {
       snap.forEach(d => { _previewTbdClaims[d.id] = d.data(); });
       if (document.getElementById('admin-preview').style.display !== 'none') window._doRenderPreview();
     });
+    watchStaging(() => { if (document.getElementById('admin-preview').style.display !== 'none') window._doRenderPreview(); });
     onSnapshot(collection(db, 'history'), snap => {
       const name = window._previewCleanerName || '';
       _previewCompletedKeys = new Set();
@@ -3996,11 +4227,44 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
   const todaySlots = mySlots.filter(s => sameDay(s.day, new Date()));
   const upcomingSlots = mySlots.filter(s => !sameDay(s.day, new Date()));
 
+  // Staging tasks this cleaner has (check-in with no cleaning that day)
+  const myStaging = [];
+  for (const { day, checkouts, staging } of slots) {
+    if (day < today0) continue;
+    for (const item of (staging || [])) {
+      const who = stagerFor(item, day, checkouts, claims);
+      if (who && who.cleaner === currentUser.name) myStaging.push({ item, day });
+    }
+  }
+  const todayStaging = myStaging.filter(s => sameDay(s.day, new Date()));
+  const upcomingStaging = myStaging.filter(s => !sameDay(s.day, new Date()));
+
   // Next clean banner area — show ALL of today's cleans, or the next upcoming one
   const area = document.getElementById('next-clean-area');
   area.innerHTML = '';
 
-  if (mySlots.length === 0) {
+  const addStagingCards = () => {
+    for (const { item, day } of todayStaging) {
+      const done = !!stagedInfo[item.key];
+      const guestLine = item.guests ? `👥 ${item.guests} guest${item.guests!==1?'s':''} · ` : '';
+      const card = document.createElement('div');
+      card.className = 'next-clean-card staging-card';
+      card.style.cssText = 'background:#eef4ee;border:2px dashed #5a8a6a;color:#1f3d30;';
+      card.innerHTML = `
+        <div class="next-clean-label" style="color:#2a5040;">🏠 ${t('stageToday')}</div>
+        <div class="next-clean-unit" style="color:#1f3d30;">${stagingUnitLabel(item)}</div>
+        <div style="font-size:0.82rem;color:#2a5040;margin-top:0.2rem;">${guestLine}${t('stageCheckinAt', stagingDoneBy(item))}</div>
+        ${stagingNotesHtml(item, '0.82rem')}
+        ${done
+          ? `<div style="margin-top:0.6rem;font-weight:700;color:#1a4a30;">${t('stageDone')}</div>`
+          : `<button class="open-checklist stage-btn" style="background:#2a6b4a;" onclick="markStaged('${item.key}','${dayKey(day)}','${item.unit}')">${t('stageMark')}</button>`}`;
+      area.appendChild(card);
+    }
+  };
+
+  if (mySlots.length === 0 && todayStaging.length > 0) {
+    addStagingCards();
+  } else if (mySlots.length === 0) {
     area.innerHTML = `<div class="card"><div style="color:var(--muted);font-size:0.85rem;">${t('noUpcoming')}</div></div>`;
   } else if (todaySlots.length > 0) {
     // Show each today slot as its own card
@@ -4041,7 +4305,9 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
         </button>`;
       area.appendChild(card);
     }
+    addStagingCards();
   } else {
+    addStagingCards(); // staging today comes before the next cleaning
     // No cleans today — show ALL upcoming cleans on the soonest date (may be multiple units)
     const linenWarning = (unit, guests) => {
       if (!guests || guests < 3) return '';
@@ -4087,13 +4353,26 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
 
   // My claims list — upcoming only (not today, those are shown above as cards)
   const list = document.getElementById('my-claims-list');
-  if (upcomingSlots.length === 0) {
-    list.textContent = todaySlots.length > 0 ? '' : t('noneClaimed');
+  if (upcomingSlots.length === 0 && upcomingStaging.length === 0) {
+    list.textContent = (todaySlots.length > 0 || todayStaging.length > 0) ? '' : t('noneClaimed');
     return;
   }
   list.innerHTML = '';
+  // Upcoming staging, in date order among the cleanings
+  const stagingRows = upcomingStaging.map(({ item, day }) => {
+    const row = document.createElement('div');
+    row.className = 'staging-upcoming';
+    row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:0.5rem 0;border-bottom:1px solid var(--border);';
+    row.innerHTML = `<span>${formatDay(day)} — 🏠 ${t('stageUpcoming')} ${stagingUnitLabel(item)}
+      <div style="font-size:0.7rem;color:#2a5040;margin-top:0.15rem;">${t('stageCheckinAt', stagingDoneBy(item))} · ${t('stageHow')}${item.forE && item.stageUnits.includes('B') ? ' · ' + t('unitESetup') : ''}</div></span>`;
+    return { day, row };
+  });
+  const placeStaging = (beforeDay) => {
+    while (stagingRows.length && (beforeDay === null || stagingRows[0].day <= beforeDay)) list.appendChild(stagingRows.shift().row);
+  };
   for (const upSlot of upcomingSlots) {
     const { day, unit, nights, guests, combinedE, eCheckin, eToday } = upSlot;
+    placeStaging(new Date(day.getTime() - 1));
     const row = document.createElement('div');
     row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:0.5rem 0;border-bottom:1px solid var(--border);';
     const dateLabel = formatDay(day);
@@ -4105,6 +4384,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
         style="font-family:'DM Mono',monospace;font-size:0.68rem;padding:0.25rem 0.6rem;border:1px solid var(--border);border-radius:3px;background:var(--paper);cursor:not-allowed;opacity:0.4;touch-action:manipulation;">${t('checklist')}</button>`;
     list.appendChild(row);
   }
+  placeStaging(null);
 }
 
 // ── Per-unit cleaning checklists ──────────────────────────
