@@ -1340,10 +1340,10 @@ function unitEHeadline(slot) {
   return slot.eToday ? t('unitECheckinSameDay', unitEDateLabel(slot.eCheckin)) : t('unitECheckinOn', unitEDateLabel(slot.eCheckin));
 }
 // The setup note a cleaner sees on a cleaning before a Unit E check-in (empty when none)
-function unitENoteHtml(slot, size = '0.78rem') {
+function unitENoteHtml(slot, size = '0.78rem', inChecklist = false) {
   if (!slot || !slot.eCheckin) return '';
   const head = unitEHeadline(slot);
-  const checklistLine = (slot.eToday && slot.unit !== 'E') ? `<br>📋 ${t('unitEChecklist')}` : '';
+  const checklistLine = (slot.eToday && slot.unit !== 'E' && !inChecklist) ? `<br>📋 ${t('unitEChecklist')}` : '';
   return `<div class="unit-e-note" style="margin-top:0.4rem;padding:0.4rem 0.6rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;font-size:${size};line-height:1.45;color:#5c4300;">
     🏠 <strong>${head}</strong><br>🛏 ${t('unitESetup')}${checklistLine}</div>`;
 }
@@ -4508,7 +4508,7 @@ async function showClStagingHint(unit, date) {
       // Extra linen + towel reminder for 3+ guests in A, C, F
       let linenReminder = '';
       if (eSlot.eToday) {
-        linenReminder = unitENoteHtml(eSlot, '0.88rem');
+        linenReminder = unitENoteHtml(eSlot, '0.88rem', true);
       } else if (guests >= 3 && (unit === 'A' || unit === 'C' || unit === 'F')) {
         let extraSetup = '';
         if (unit === 'C') {
@@ -4536,7 +4536,7 @@ async function showClStagingHint(unit, date) {
       el.style.borderColor = '#ccc';
       el.innerHTML = `<strong>No check-in today — close up when done</strong><br>
         💡 Turn off all lights<br>
-        🌡️ Turn the thermostat <strong>down</strong>${unitENoteHtml(eSlot, '0.85rem')}`;
+        🌡️ Turn the thermostat <strong>down</strong>${unitENoteHtml(eSlot, '0.85rem', true)}`;
     }
     el.style.display = 'block';
   } catch(e) { /* silent — don't block the checklist */ }
@@ -4756,12 +4756,12 @@ function updateProgress(unit) {
             bannerEl.style.background = '#eef4ee';
             bannerEl.style.borderColor = '#5a8a6a';
             bannerEl.innerHTML = `<div style="font-weight:700;margin-bottom:0.4rem;">${t('checkinBannerTitle')}</div>
-              <div style="line-height:1.6;">${t('checkinBannerBody')}</div>${unitENoteHtml(withUnitE(icals, cleanDay, { unit: clState.unit }), '0.84rem')}`;
+              <div style="line-height:1.6;">${t('checkinBannerBody')}</div>${unitENoteHtml(withUnitE(icals, cleanDay, { unit: clState.unit }), '0.84rem', true)}`;
           } else {
             bannerEl.style.background = '#f5f5f5';
             bannerEl.style.borderColor = '#ccc';
             bannerEl.innerHTML = `<div style="font-weight:700;margin-bottom:0.4rem;">${t('nocheckBannerTitle')}</div>
-              <div style="line-height:1.6;">${t('nocheckBannerBody')}</div>${unitENoteHtml(withUnitE(icals, cleanDay, { unit: clState.unit }), '0.84rem')}`;
+              <div style="line-height:1.6;">${t('nocheckBannerBody')}</div>${unitENoteHtml(withUnitE(icals, cleanDay, { unit: clState.unit }), '0.84rem', true)}`;
           }
           bannerEl.style.display = 'block';
         } catch(e) { /* silent */ }
