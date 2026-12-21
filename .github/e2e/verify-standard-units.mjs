@@ -54,7 +54,7 @@ for (const who of [{ name: 'QA Standard', level: 'standard' }]) {
   const hits = nameHits(txt, who.name);
   ok(hits.length === 0, `${who.name}: no other cleaner names on the schedule ${hits.join(',')}`);
   ok(/Occupied/.test(txt) && /Check-in/.test(txt), `${who.name}: occupied and check-in tiles present`);
-  const d21 = list.find(d => /Dec 21/.test(d.head));
+  const d21 = list.find(d => /Dec 21/i.test(d.head));
   console.log('  Dec 21:', d21 && d21.tiles.join(' | '));
   ok(d21 && d21.tiles.some(t => /^Unit B .*Stage for check-in.*✓ Taken/.test(t)), 'Dec 21: Unit B staging shows Taken, not Angelica');
   await s.page.screenshot({ path: 'standard.png', fullPage: false });
