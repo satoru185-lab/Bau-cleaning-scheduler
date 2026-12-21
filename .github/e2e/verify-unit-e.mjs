@@ -87,7 +87,7 @@ const blockText = (page, root, label) => page.evaluate(([root, label]) => {
   await s.page.click('#start-checklist-btn');
   await s.page.waitForTimeout(5000);
   const hint = await s.page.evaluate(() => (document.getElementById('cl-staging-hint') || {}).innerText?.replace(/\s+/g, ' '));
-  const tabs = await s.page.evaluate(() => (document.getElementById('cl-body') || {}).textContent?.replace(/\s+/g, ' ').slice(0, 600));
+  const tabs = await s.page.evaluate(() => (document.getElementById('cl-room-tabs') || {}).textContent?.replace(/\s+/g, ' ').slice(0, 600));
   console.log('hint:', hint); console.log('checklist:', tabs);
   ok(/Unit E \(A\+B together\) — Check-in today · you're cleaning Unit B/.test(hint || '') && /2 single beds/.test(hint || '') && !/Use the Unit E checklist/.test(hint || ''), 'checklist top banner says Unit E check-in and 2 single beds');
   ok(/Bathroom 2|Bedroom 2/.test(tabs || ''), 'checklist rooms are the Unit E rooms');
