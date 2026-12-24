@@ -446,21 +446,6 @@ function morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsBySt
   return reminderText(name, units, doneByOf, eCheckinToday && !eBedsByStaging).replace(' What time are you planning to arrive?', `${stage} What time are you planning to arrive?`);
 }
 
-async function morningAlertsAlreadySent(todayKey) {
-  const label = dayLabelOf(todayKey);
-  const res = await fetch(`https://ntfy.sh/${NTFY_TOPIC}/json?poll=1&since=24h`);
-  if (!res.ok) throw new Error(`ntfy poll: HTTP ${res.status}`);
-  return (await res.text()).split('\n').filter(Boolean).some(l => {
-    try {
-      const m = JSON.parse(l);
-      if (m.event !== 'message') return false;
-      const t = m.title || '';
-      if (t.startsWith(`${label}: Text `) || t.startsWith(`${label}: Stage `)) return true;
-      return t.startsWith('9AM reminder') && etDateKey(new Date(m.time * 1000)) === todayKey;
-    } catch { return false; }
-  });
-}
-
 // A claim is a real cleaning only if that unit has a checkout today
 // (E is A+B combined, so an E checkout also counts for A and B). If a unit's
 // calendar couldn't be read, keep its claim rather than drop a real cleaning.
@@ -471,10 +456,41 @@ function isCleaningDay(icals, unit, day) {
   return (unit === 'A' || unit === 'B') && isOut('E');
 }
 
+// ── 8 AM alerts while Satoru is in Japan (his pick, Dec 24) ──
+// From Dec 30 to Jan 19 the alert goes out at 8:00 AM ET, which is 10 PM in Japan, so he
+// can tap it that evening and the cleaners get their text the same morning.
+// The 9 AM run still checks those days and sends only for cleaners who weren't in the
+// 8 AM alert (a cleaning added in between). From Jan 20 it's back to 9 AM, with no change needed.
+const EARLY_FIRST = '2026-12-30';
+const EARLY_LAST  = '2027-01-19';
+const isEarlyAlertDay = key => key >= EARLY_FIRST && key <= EARLY_LAST;
+
+// Which cleaners already have an alert for this day (from ntfy titles
+// "<day>: Text <name> - ..."), whether the no-cleaner staging note went out, and whether
+// the old "9AM reminder" wording went out today (then skip everything).
+async function alertsSentFor(dayKeyStr) {
+  const label = dayLabelOf(dayKeyStr);
+  const res = await fetch(`https://ntfy.sh/${NTFY_TOPIC}/json?poll=1&since=24h`);
+  if (!res.ok) throw new Error(`ntfy poll: HTTP ${res.status}`);
+  const out = { names: new Set(), stage: false, legacy: false };
+  for (const l of (await res.text()).split('\n').filter(Boolean)) {
+    try {
+      const m = JSON.parse(l);
+      if (m.event !== 'message') continue;
+      const t = m.title || '';
+      if (t.startsWith(`${label}: Text `)) out.names.add(t.slice(`${label}: Text `.length).split(' - ')[0].trim());
+      else if (t.startsWith(`${label}: Stage `)) out.stage = true;
+      else if (t.startsWith('9AM reminder') && etDateKey(new Date(m.time * 1000)) === dayKeyStr) out.legacy = true;
+    } catch { /* skip */ }
+  }
+  return out;
+}
+
 async function runMorningReminder(icals) {
   const todayKey = etDateKey(new Date());
   const label    = dayLabelOf(todayKey);
-  if (await morningAlertsAlreadySent(todayKey)) {
+  const sent     = await alertsSentFor(todayKey);
+  if (sent.legacy) {
     console.log(`morning-reminder: ${label} already sent, skipping`);
     return;
   }
@@ -533,7 +549,12 @@ async function runMorningReminder(icals) {
   const eCheckinToday = ['checkin', 'both'].includes(classifyDay(icals['E'] || [], today));
   // When a staging task covers Unit B for an E check-in, the bed setup is in that staging sentence
   const eBedsByStaging = staging.some(it => it.forE && it.stageUnits.includes('B'));
-  const names = [...new Set([...Object.keys(byCleaner), ...Object.keys(stageByCleaner)])].sort();
+  const names = [...new Set([...Object.keys(byCleaner), ...Object.keys(stageByCleaner)])].sort()
+    .filter(n => !sent.names.has(n));
+  if (!names.length && (!unstaffed.length || sent.stage)) {
+    console.log(`morning-reminder: ${label} already sent, skipping`);
+    return;
+  }
   for (const name of names) {
     const units = byCleaner[name] || new Set();
     const stageItems = stageByCleaner[name] || [];
@@ -551,7 +572,7 @@ async function runMorningReminder(icals) {
     console.log(`morning-reminder: sent for ${name} (${what})`);
   }
   // Check-ins that need staging with nobody cleaning that day: tell Satoru so he can ask someone
-  if (unstaffed.length) {
+  if (unstaffed.length && !sent.stage) {
     const list = unstaffed.map(stagingLabel).join(', ');
     await notifySatoru(
       `${label}: Stage ${list} - no cleaner today`,
@@ -576,8 +597,10 @@ exports.autoAssign = onSchedule(
     const hourET = nowET.getHours();
     const minET  = nowET.getMinutes();
 
-    // 9 AM window: fire between 9:00 and 9:09 ET
-    if (hourET === 9 && minET < 10) {
+    // 9 AM window: fire between 9:00 and 9:09 ET. While Satoru is in Japan, also 8:00 to
+    // 8:09 AM ET (10 PM there); the 9 AM run then only adds cleanings that came in since.
+    const earlyDay = isEarlyAlertDay(etDateKey(new Date()));
+    if ((hourET === 9 && minET < 10) || (earlyDay && hourET === 8 && minET < 10)) {
       try { await runMorningReminder(icals); } catch (e) { console.warn('morning-reminder failed:', e.message); }
     }
 
