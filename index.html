@@ -2967,8 +2967,10 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
         const whatLine = stg.item.forE
           ? `🏠 Stage ${stg.item.stageUnits.length === 2 ? 'A + B' : stg.item.stageUnits[0]} for Unit E${stg.item.stageUnits.includes('B') ? ' · B living room as 2 singles' : ''}`
           : '🏠 Stage: heat up · lights on';
+        // Staged & Ready can be undone (back to needing staging), then assigned again (Satoru, Dec 25)
         const whoLine = isStaged
-          ? `<span style="color:#2a5040;font-size:0.72rem;font-weight:600;">🏠 Staged &amp; Ready${stagedInfo[histKey] && stagedInfo[histKey].stagedBy ? ` · ${stagedInfo[histKey].stagedBy}` : ''}</span>`
+          ? `<div style="display:flex;align-items:center;flex-wrap:wrap;"><span style="color:#2a5040;font-size:0.72rem;font-weight:600;">🏠 Staged &amp; Ready${stagedInfo[histKey] && stagedInfo[histKey].stagedBy ? ` · ${stagedInfo[histKey].stagedBy}` : ''}</span><button class="admin-unstage-btn" onclick="unmarkStaged('${histKey}','${dayKey(day)}','${unit}')"
+                style="margin-left:0.35rem;font-family:'DM Mono',monospace;font-size:0.64rem;padding:0.1rem 0.35rem;border:1px solid var(--accent);border-radius:3px;background:white;color:var(--accent);cursor:pointer;font-weight:600;">Undo</button></div>`
           : who
             ? `<div class="stager-name" style="color:#2a5040;font-size:0.78rem;font-weight:700;">${who.cleaner}${who.auto ? ' <span style="font-weight:400;font-size:0.62rem;opacity:0.75;">(cleaning that day)</span>' : ''}</div>`
             : `<div class="stager-needed" style="color:#8a5a00;font-size:0.7rem;font-weight:700;">⚠ Needs someone to stage</div>`;
@@ -2987,7 +2989,8 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
       } else if (isCheckin && !isCheckout && !isDone && isPastDay) {
         if (isStaged) {
           stagingHtml = `<div style="margin-top:0.35rem;">
-            <span style="color:#2a5040;font-size:0.72rem;font-weight:600;">🏠 Staged &amp; Ready</span>
+            <span style="color:#2a5040;font-size:0.72rem;font-weight:600;">🏠 Staged &amp; Ready</span><button class="admin-unstage-btn" onclick="unmarkStaged('${histKey}','${dayKey(day)}','${unit}')"
+                style="margin-left:0.35rem;font-family:'DM Mono',monospace;font-size:0.64rem;padding:0.1rem 0.35rem;border:1px solid var(--accent);border-radius:3px;background:white;color:var(--accent);cursor:pointer;font-weight:600;">Undo</button>
           </div>`;
         } else {
           stagingHtml = `<div style="margin-top:0.35rem;">
@@ -3159,6 +3162,21 @@ window.markStaged = async function(histKey, date, unit) {
       notifySatoru(`🏠 Unit ${unit} staged`, `${by} staged Unit ${unit} for the check-in on ${dateLabel}.`, 'house');
     }
     await saved;
+  } finally {
+    _adminBusy.delete('stage_' + histKey);
+  }
+};
+
+// Admin: undo Staged & Ready, so the unit needs staging again and can be assigned
+window.unmarkStaged = async function(histKey, date, unit) {
+  if (_adminBusy.has('stage_' + histKey)) return;
+  if (!confirm(`Undo "Staged & Ready" for Unit ${unit} on ${_adminDateLabel(date)}? It will need staging again.`)) return;
+  _adminBusy.add('stage_' + histKey);
+  try {
+    const { doc, deleteDoc } = window._fb;
+    // The page shows it at once from its local copy; the save finishes in the background
+    deleteDoc(doc(db, 'staged', histKey)).catch(e => console.warn('undo staged failed', e));
+    logActivity('staged', `Unit ${unit} staging undone · ${_adminDateLabel(date)} (needs staging again)`, { unit, date });
   } finally {
     _adminBusy.delete('stage_' + histKey);
   }
