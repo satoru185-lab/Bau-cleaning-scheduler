@@ -1433,7 +1433,7 @@ function stagingNotesHtml(item, size = '0.72rem') {
   } else if (item.guests >= 3 && item.unit === 'C') {
     extra = `<div style="margin-top:0.2rem;color:#8a5020;">🛏 Leave out extra linens (sofa bed)</div>`;
   }
-  // Satoru's own note for this staging (admin Schedule), e.g. "Set up the air mattress"
+  // Satoru's own note for this staging (admin Schedule), e.g. "Leave the air mattress out"
   const own = stagingAssign[item.key] && stagingAssign[item.key].note;
   const noteHtml = own ? `<div class="staging-own-note" style="margin-top:0.3rem;padding:0.35rem 0.55rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;color:#5c4300;font-weight:600;">📝 ${String(own).replace(/[<>&]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]))}</div>` : '';
   return `<div class="staging-note" style="font-size:${size};line-height:1.45;margin-top:0.25rem;color:#2a5040;">🌡️💡 ${t('stageHow')}${extra}${noteHtml}</div>`;
@@ -3176,7 +3176,7 @@ window.markStaged = async function(histKey, date, unit) {
   }
 };
 
-// Admin: a note for the cleaner who stages, e.g. "Set up the air mattress" (Satoru, Dec 25).
+// Admin: a note for the cleaner who stages, e.g. "Leave the air mattress out" (Satoru, Dec 25).
 // Shown on the cleaner's staging card and row, and added to the 9 AM text.
 window.adminStagingNote = async function(key, date, unit) {
   const cur = (stagingAssign[key] && stagingAssign[key].note) || '';
@@ -4443,7 +4443,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
       if (!guests || guests < 3) return '';
       let msg = '';
       if (unit === 'C') msg = '🛏️ Extra linens for the sofa bed + extra towels';
-      else if (unit === 'A' || unit === 'F') msg = '🛏️ Set up air mattress + extra linens + extra towels';
+      else if (unit === 'A' || unit === 'F') msg = '🛏️ Leave the air mattress, extra linens + extra towels out (no need to set up)';
       if (!msg) return '';
       return `<div style="margin-top:0.5rem;padding:0.4rem 0.6rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;font-size:0.8rem;font-weight:600;color:#7a5700;">${msg}</div>`;
     };
@@ -4483,7 +4483,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
       if (!guests || guests < 3) return '';
       let msg = '';
       if (unit === 'C') msg = '🛏️ Extra linens for the sofa bed + extra towels';
-      else if (unit === 'A' || unit === 'F') msg = '🛏️ Set up air mattress + extra linens + extra towels';
+      else if (unit === 'A' || unit === 'F') msg = '🛏️ Leave the air mattress, extra linens + extra towels out (no need to set up)';
       if (!msg) return '';
       return `<div style="margin-top:0.5rem;padding:0.4rem 0.6rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;font-size:0.8rem;font-weight:600;color:#7a5700;">${msg}</div>`;
     };
@@ -4979,7 +4979,7 @@ async function showClStagingHint(unit, date) {
           extraSetup = 'set out <strong>extra linens for the sofa bed</strong>';
         } else {
           // A or F
-          extraSetup = 'set up the <strong>air mattress</strong> with extra linens';
+          extraSetup = 'leave the <strong>air mattress</strong> and extra linens out (no need to set it up)';
         }
         linenReminder = `
           <div style="margin-top:0.55rem;padding:0.55rem 0.75rem;background:#fff8e1;border:1.5px solid #f0c040;border-radius:6px;font-size:0.85rem;line-height:1.6;">

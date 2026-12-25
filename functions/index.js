@@ -435,7 +435,7 @@ function stagingSentence(item, checkinTime, alsoCleaning) {
   }
   return `Unit ${item.unit} has a guest checking in today at ${checkinTime}, so please stage it${too}: turn the heat up and turn on a few lights.`;
 }
-// Satoru's note for a staging (admin Schedule), e.g. "Set up the air mattress"
+// Satoru's note for a staging (admin Schedule), e.g. "Leave the air mattress out"
 function stagingNoteText(item) {
   const n = String(item.note || '').trim().replace(/[.!]+$/, '');
   return n ? ` Also for ${item.forE ? 'Unit E' : `Unit ${item.unit}`}: ${n.charAt(0).toLowerCase()}${n.slice(1)}.` : '';
