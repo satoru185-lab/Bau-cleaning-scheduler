@@ -4403,27 +4403,36 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
   const area = document.getElementById('next-clean-area');
   area.innerHTML = '';
 
-  const addStagingCards = () => {
-    for (const { item, day } of todayStaging) {
+  // Staging cards: today's with Mark staged; a coming day's (next to that day's cleaning) shown
+  // as a to-do that opens on the day (Satoru, Dec 25)
+  const addStagingCards = (list = todayStaging) => {
+    for (const { item, day } of list) {
+      const isToday = sameDay(day, new Date());
       const done = !!stagedInfo[item.key];
       const guestLine = item.guests ? `👥 ${item.guests} guest${item.guests!==1?'s':''} · ` : '';
       const card = document.createElement('div');
       card.className = 'next-clean-card staging-card';
       card.style.cssText = 'background:#eef4ee;border:2px dashed #5a8a6a;color:#1f3d30;';
       card.innerHTML = `
-        <div class="next-clean-label" style="color:#2a5040;">🏠 ${t('stageToday')}</div>
+        <div class="next-clean-label" style="color:#2a5040;">🏠 ${isToday ? t('stageToday') : t('stageTitle')}</div>
+        ${isToday ? '' : `<div class="next-clean-date" style="color:#1f3d30;">${formatDay(day)}</div>`}
         <div class="next-clean-unit" style="color:#1f3d30;">${stagingUnitLabel(item)}</div>
         <div style="font-size:0.82rem;color:#2a5040;margin-top:0.2rem;">${guestLine}${t('stageCheckinAt', stagingDoneBy(item))}</div>
         ${stagingNotesHtml(item, '0.82rem')}
         ${done
           ? `<div style="margin-top:0.6rem;font-weight:700;color:#1a4a30;">${t('stageDone')}</div>`
-          : `<button class="open-checklist stage-btn" style="background:#2a6b4a;" onclick="markStaged('${item.key}','${dayKey(day)}','${item.unit}')">${t('stageMark')}</button>`}`;
+          : isToday
+            ? `<button class="open-checklist stage-btn" style="background:#2a6b4a;" onclick="markStaged('${item.key}','${dayKey(day)}','${item.unit}')">${t('stageMark')}</button>`
+            : `<button class="open-checklist stage-btn" disabled style="background:#2a6b4a;opacity:0.4;cursor:not-allowed;">${t('stageMark')}</button>
+               <div style="font-size:0.72rem;color:var(--muted);margin-top:0.4rem;text-align:center;">Available on ${formatDay(day)}</div>`}`;
       area.appendChild(card);
     }
   };
 
   if (mySlots.length === 0 && todayStaging.length > 0) {
     addStagingCards();
+  } else if (mySlots.length === 0 && upcomingStaging.length > 0) {
+    addStagingCards(upcomingStaging.filter(s => sameDay(s.day, upcomingStaging[0].day)));
   } else if (mySlots.length === 0) {
     area.innerHTML = `<div class="card"><div style="color:var(--muted);font-size:0.85rem;">${t('noUpcoming')}</div></div>`;
   } else if (todaySlots.length > 0) {
@@ -4477,8 +4486,8 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
       if (!msg) return '';
       return `<div style="margin-top:0.5rem;padding:0.4rem 0.6rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;font-size:0.8rem;font-weight:600;color:#7a5700;">${msg}</div>`;
     };
-    // Find all slots on the soonest date
-    const nextDay = upcomingSlots[0].day;
+    // Find all slots on the soonest date (a staging day counts too)
+    const nextDay = (upcomingStaging.length && upcomingStaging[0].day < upcomingSlots[0].day) ? upcomingStaging[0].day : upcomingSlots[0].day;
     const nextDaySlots = upcomingSlots.filter(s => sameDay(s.day, nextDay));
     const dateLabel = formatDay(nextDay);
     for (const slot of nextDaySlots) {
@@ -4509,6 +4518,8 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
         <div style="font-size:0.72rem;color:var(--muted);margin-top:0.4rem;text-align:center;">Available to start on ${dateLabel}</div>`;
       area.appendChild(card);
     }
+    // Staging on that same day, as its own card next to the cleaning
+    addStagingCards(upcomingStaging.filter(s => sameDay(s.day, nextDay)));
   }
 
   // My claims list — upcoming only (not today, those are shown above as cards)
