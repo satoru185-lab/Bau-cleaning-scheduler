@@ -4409,6 +4409,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
     for (const { item, day } of list) {
       const isToday = sameDay(day, new Date());
       const done = !!stagedInfo[item.key];
+      if (done && !isToday) continue; // already staged: nothing to do that day
       const guestLine = item.guests ? `👥 ${item.guests} guest${item.guests!==1?'s':''} · ` : '';
       const card = document.createElement('div');
       card.className = 'next-clean-card staging-card';
