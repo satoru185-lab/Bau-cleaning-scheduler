@@ -1433,7 +1433,10 @@ function stagingNotesHtml(item, size = '0.72rem') {
   } else if (item.guests >= 3 && item.unit === 'C') {
     extra = `<div style="margin-top:0.2rem;color:#8a5020;">🛏 Leave out extra linens (sofa bed)</div>`;
   }
-  return `<div class="staging-note" style="font-size:${size};line-height:1.45;margin-top:0.25rem;color:#2a5040;">🌡️💡 ${t('stageHow')}${extra}</div>`;
+  // Satoru's own note for this staging (admin Schedule), e.g. "Set up the air mattress"
+  const own = stagingAssign[item.key] && stagingAssign[item.key].note;
+  const noteHtml = own ? `<div class="staging-own-note" style="margin-top:0.3rem;padding:0.35rem 0.55rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;color:#5c4300;font-weight:600;">📝 ${String(own).replace(/[<>&]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]))}</div>` : '';
+  return `<div class="staging-note" style="font-size:${size};line-height:1.45;margin-top:0.25rem;color:#2a5040;">🌡️💡 ${t('stageHow')}${extra}${noteHtml}</div>`;
 }
 // Admin picks (staging) and finished staging (staged), kept live for every screen
 let stagingAssign = {};
@@ -2974,9 +2977,15 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
           : who
             ? `<div class="stager-name" style="color:#2a5040;font-size:0.78rem;font-weight:700;">${who.cleaner}${who.auto ? ' <span style="font-weight:400;font-size:0.62rem;opacity:0.75;">(cleaning that day)</span>' : ''}</div>`
             : `<div class="stager-needed" style="color:#8a5a00;font-size:0.7rem;font-weight:700;">⚠ Needs someone to stage</div>`;
+        const ownNote = stagingAssign[histKey] && stagingAssign[histKey].note;
+        const noteLine = `<div style="display:flex;align-items:center;gap:0.3rem;margin-top:0.15rem;">
+              ${ownNote ? `<span class="staging-admin-note" style="flex:1;min-width:0;font-size:0.66rem;font-weight:700;color:#5c4300;background:#fff3cd;border-radius:3px;padding:0.05rem 0.3rem;">📝 ${String(ownNote).replace(/[<>&"']/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'}[c]))}</span>` : ''}
+              <button class="admin-stage-note-btn" onclick="adminStagingNote('${histKey}','${dayKey(day)}','${unit}')"
+                style="flex:0 0 auto;font-family:'DM Mono',monospace;font-size:0.62rem;padding:0.05rem 0.3rem;border:1px solid #c8a830;border-radius:3px;background:white;color:#7a5c00;cursor:pointer;">${ownNote ? 'Edit note' : '+ Note'}</button>
+            </div>`;
         stagingHtml = `<div class="staging-box" style="margin-top:0.35rem;padding:0.3rem 0.35rem;border:1.5px dashed #5a8a6a;border-radius:4px;background:${who || isStaged ? '#f4f9f4' : '#fff8e1'};">
             <div style="font-size:0.63rem;color:#2a5040;margin-bottom:0.15rem;">${whatLine}</div>
-            ${whoLine}
+            ${whoLine}${noteLine}
             ${isStaged ? '' : `<div style="display:flex;gap:0.25rem;align-items:center;margin-top:0.2rem;">
               ${adminCleanerNames.length ? `<select class="admin-stage-select" onchange="adminAssignStaging('${histKey}','${dayKey(day)}','${unit}',this.value)"
                 style="flex:1;min-width:0;font-family:'DM Mono',monospace;font-size:0.66rem;padding:0.15rem 0.2rem;border:1px solid #5a8a6a;border-radius:3px;background:white;cursor:pointer;">
@@ -3167,6 +3176,19 @@ window.markStaged = async function(histKey, date, unit) {
   }
 };
 
+// Admin: a note for the cleaner who stages, e.g. "Set up the air mattress" (Satoru, Dec 25).
+// Shown on the cleaner's staging card and row, and added to the 9 AM text.
+window.adminStagingNote = async function(key, date, unit) {
+  const cur = (stagingAssign[key] && stagingAssign[key].note) || '';
+  const val = prompt(`Note for whoever stages Unit ${unit} on ${_adminDateLabel(date)} (leave empty to remove):`, cur);
+  if (val === null) return;
+  const note = val.trim().slice(0, 200);
+  if (note === cur) return;
+  const { doc, setDoc } = window._fb;
+  setDoc(doc(db, 'staging', key), { note, day: date, unit }, { merge: true }).catch(e => console.warn('staging note save failed', e));
+  logActivity('admin_assign', note ? `Staging note for Unit ${unit} · ${_adminDateLabel(date)}: ${note}` : `Staging note removed for Unit ${unit} · ${_adminDateLabel(date)}`, { unit, date });
+};
+
 // Admin: undo Staged & Ready, so the unit needs staging again and can be assigned
 window.unmarkStaged = async function(histKey, date, unit) {
   if (_adminBusy.has('stage_' + histKey)) return;
@@ -3191,7 +3213,8 @@ window.adminAssignStaging = async function(key, date, unit, value) {
     const { doc, setDoc, deleteDoc } = window._fb;
     const dateLabel = _adminDateLabel(date);
     if (value === '__auto') {
-      deleteDoc(doc(db, 'staging', key)).catch(e => console.warn('staging pick reset failed', e));
+      // Keep any note: only clear the pick
+      setDoc(doc(db, 'staging', key), { cleaner: '', day: date, unit }, { merge: true }).catch(e => console.warn('staging pick reset failed', e));
       logActivity('admin_assign', `Staging Unit ${unit} · ${dateLabel} back to that day's cleaner`, { unit, date });
       return;
     }
@@ -3200,7 +3223,7 @@ window.adminAssignStaging = async function(key, date, unit, value) {
       cleaner: value, day: date, unit,
       assignedAt: new Date().toISOString(),
       assignedBy: (currentUser && currentUser.name) || 'admin'
-    }).catch(e => console.warn('staging pick save failed', e));
+    }, { merge: true }).catch(e => console.warn('staging pick save failed', e));
     logActivity('admin_assign', `${value} to stage Unit ${unit} · ${dateLabel}`, { unit, date, cleaner: value });
     // Today, after the 9 AM reminder went out: offer a one-tap text to that cleaner
     if (date === nyDateKey()) {
@@ -3214,7 +3237,8 @@ window.adminAssignStaging = async function(key, date, unit, value) {
         } catch (e) { /* no phone: the banner still shows */ }
         const stg = (adminSlots || []).flatMap(s => s.staging || []).find(i => i.key === key) || { unit, key, stageUnits: [unit], forE: unit === 'E' ? true : false };
         if (stg.forE && !stg.stageUnits) stg.stageUnits = ['A', 'B'];
-        const text = `Hi ${value}! ${stagingSentence(stg, stagingDoneBy(stg), false)} Thank you!`;
+        const own = stagingAssign[key] && stagingAssign[key].note;
+        const text = `Hi ${value}! ${stagingSentence(stg, stagingDoneBy(stg), false)}${own ? ` Also: ${own}.`.replace(/\.\.$/, '.') : ''} Thank you!`;
         const label = stagingUnitLabel(stg);
         notifySatoru(`🏠 ${value} to stage ${label}`, `${value} will stage ${label} today.`, 'house',
           phone ? { Actions: `view, Text ${value}, sms:${phone}&body=${encodeURIComponent(text)}, clear=true` } : {});

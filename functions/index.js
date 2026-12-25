@@ -435,14 +435,19 @@ function stagingSentence(item, checkinTime, alsoCleaning) {
   }
   return `Unit ${item.unit} has a guest checking in today at ${checkinTime}, so please stage it${too}: turn the heat up and turn on a few lights.`;
 }
+// Satoru's note for a staging (admin Schedule), e.g. "Set up the air mattress"
+function stagingNoteText(item) {
+  const n = String(item.note || '').trim().replace(/[.!]+$/, '');
+  return n ? ` Also for ${item.forE ? 'Unit E' : `Unit ${item.unit}`}: ${n}.` : '';
+}
 // The 9 AM text: cleanings (if any), then staging. Staging only: its own wording.
 function morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging) {
   const ciOf = it => doneByOf(it.unit) || DEFAULT_DONE_BY;
   if (!units.size) {
-    return `Good morning ${name}! ${stageItems.map(it => stagingSentence(it, ciOf(it), false)).join(' ')} ` +
+    return `Good morning ${name}! ${stageItems.map(it => stagingSentence(it, ciOf(it), false) + stagingNoteText(it)).join(' ')} ` +
            `What time are you planning to stop by?`;
   }
-  const stage = stageItems.length ? ` ${stageItems.map(it => stagingSentence(it, ciOf(it), true)).join(' ')}` : '';
+  const stage = stageItems.length ? ` ${stageItems.map(it => stagingSentence(it, ciOf(it), true) + stagingNoteText(it)).join(' ')}` : '';
   return reminderText(name, units, doneByOf, eCheckinToday && !eBedsByStaging).replace(' What time are you planning to arrive?', `${stage} What time are you planning to arrive?`);
 }
 
@@ -511,13 +516,19 @@ async function runMorningReminder(icals) {
   // Staging: check-ins today with no cleaning, given to Satoru's pick or that day's cleaner
   const staging = stagingNeeds(icals, today);
   const stagingPick = {};
+  const stagingNote = {};
   if (staging.length) {
     const pickSnap = await db.collection('staging').get();
-    pickSnap.forEach(d => { if (d.id.startsWith(`${todayKey}_`) && d.data().cleaner) stagingPick[d.id] = d.data().cleaner; });
+    pickSnap.forEach(d => {
+      if (!d.id.startsWith(`${todayKey}_`)) return;
+      if (d.data().cleaner) stagingPick[d.id] = d.data().cleaner;
+      if (d.data().note) stagingNote[d.id] = String(d.data().note);
+    });
   }
   const stageByCleaner = {};
   const unstaffed = [];
   for (const item of staging) {
+    item.note = stagingNote[`${todayKey}_${item.unit}`] || '';
     const who = stagingPick[`${todayKey}_${item.unit}`] || pickStager(item.unit, byCleaner);
     if (who) (stageByCleaner[who] ||= []).push(item); else unstaffed.push(item);
   }
@@ -577,7 +588,7 @@ async function runMorningReminder(icals) {
     await notifySatoru(
       `${label}: Stage ${list} - no cleaner today`,
       `${list} ${unstaffed.length > 1 ? 'have check-ins' : 'has a check-in'} today with no cleaning, and nobody is cleaning today. ` +
-      `Pick someone to stage ${unstaffed.length > 1 ? 'them' : 'it'} on the app's Schedule page (heat up, a few lights on).`,
+      `Pick someone to stage ${unstaffed.length > 1 ? 'them' : 'it'} on the app's Schedule page (heat up, a few lights on).` + unstaffed.map(stagingNoteText).join(''),
       'house'
     );
     console.log(`morning-reminder: staging with no cleaner (${list})`);

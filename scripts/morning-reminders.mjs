@@ -202,13 +202,18 @@ export function stagingSentence(item, checkinTime, alsoCleaning) {
   }
   return `Unit ${item.unit} has a guest checking in today at ${checkinTime}, so please stage it${too}: turn the heat up and turn on a few lights.`;
 }
+// Satoru's note for a staging (admin Schedule), e.g. "Set up the air mattress"
+function stagingNoteText(item) {
+  const n = String(item.note || '').trim().replace(/[.!]+$/, '');
+  return n ? ` Also for ${item.forE ? 'Unit E' : `Unit ${item.unit}`}: ${n}.` : '';
+}
 export function morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging) {
   const ciOf = it => doneByOf(it.unit) || DEFAULT_DONE_BY;
   if (!units.size) {
-    return `Good morning ${name}! ${stageItems.map(it => stagingSentence(it, ciOf(it), false)).join(' ')} ` +
+    return `Good morning ${name}! ${stageItems.map(it => stagingSentence(it, ciOf(it), false) + stagingNoteText(it)).join(' ')} ` +
            `What time are you planning to stop by?`;
   }
-  const stage = stageItems.length ? ` ${stageItems.map(it => stagingSentence(it, ciOf(it), true)).join(' ')}` : '';
+  const stage = stageItems.length ? ` ${stageItems.map(it => stagingSentence(it, ciOf(it), true) + stagingNoteText(it)).join(' ')}` : '';
   return reminderText(name, units, doneByOf, eCheckinToday && !eBedsByStaging).replace(' What time are you planning to arrive?', `${stage} What time are you planning to arrive?`);
 }
 
@@ -265,10 +270,12 @@ async function main() {
   // Staging: check-ins today with no cleaning
   const staging = stagingNeeds(rawByUnit, date);
   const pickOf = {};
-  for (const d of stagingPicks) if (d.cleaner) pickOf[d.id] = d.cleaner;
+  const stagingNote = {};
+  for (const d of stagingPicks) { if (d.cleaner) pickOf[d.id] = d.cleaner; if (d.note) stagingNote[d.id] = String(d.note); }
   const stageByCleaner = {};
   const unstaffed = [];
   for (const item of staging) {
+    item.note = stagingNote[`${date}_${item.unit}`] || '';
     const who = pickOf[`${date}_${item.unit}`] || pickStager(item.unit, byCleaner);
     if (who) (stageByCleaner[who] ||= []).push(item); else unstaffed.push(item);
   }
@@ -293,7 +300,7 @@ async function main() {
     const list = unstaffed.map(stagingLabel).join(', ');
     await pushToSatoru(`${isTest ? 'TEST - ' : ''}${dayLabel}: Stage ${list} - no cleaner today`,
       `${list} ${unstaffed.length > 1 ? 'have check-ins' : 'has a check-in'} today with no cleaning, and nobody is cleaning today. ` +
-      `Pick someone to stage ${unstaffed.length > 1 ? 'them' : 'it'} on the app's Schedule page (heat up, a few lights on).`);
+      `Pick someone to stage ${unstaffed.length > 1 ? 'them' : 'it'} on the app's Schedule page (heat up, a few lights on).` + unstaffed.map(stagingNoteText).join(''));
     console.log(`Staging with no cleaner: ${list}`);
   }
 }
