@@ -1,0 +1,14 @@
+name: Temporary check of Unit C wording
+on:
+  push:
+    branches: [verify-c]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          sleep 60
+          curl -s "https://satoru185-lab.github.io/Bau-cleaning-scheduler/?v=$(date +%s)" > page.html
+          echo "new C lines: $(grep -c 'extra linens out for the sofa bed' page.html)"
+          echo "old C lines: $(grep -c -e 'Leave out extra linens (sofa bed)' -e 'Extra linens for the sofa bed +' page.html)"
+          echo "A/F no-setup lines: $(grep -c 'no need to set' page.html)"
