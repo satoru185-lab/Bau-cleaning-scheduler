@@ -1,0 +1,15 @@
+import { chromium } from 'playwright';
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ timezoneId: 'America/New_York', viewport: { width: 1100, height: 900 } });
+await ctx.addInitScript(() => localStorage.setItem('savedUser', JSON.stringify({ name: 'Satoru', role: 'admin' })));
+let writes = 0; await ctx.route(/firestore\.googleapis\.com\/.*\/Write\//, r => { writes++; r.abort(); });
+await ctx.route(/ntfy\.sh/, r => r.fulfill({ status: 200, body: '{}' }));
+const page = await ctx.newPage(); const errors = []; page.on('pageerror', e => errors.push(e.message));
+await page.goto(process.argv[2] + '?v=' + Date.now());
+await page.waitForFunction(() => /checkouts assigned/.test((document.getElementById('admin-schedule') || {}).innerText || ''), null, { timeout: 90000 });
+await page.waitForTimeout(5000);
+const menus = await page.evaluate(() => [...document.querySelectorAll('#admin-schedule .day-block')].flatMap(b => [...b.querySelectorAll('select.admin-stage-select')].map(s => (b.querySelector('.day-header').innerText + ': ' + [...s.options].map(o => o.text).join(' | ')))));
+menus.slice(0, 6).forEach(m => console.log('MENU', m));
+const ok = menus.length > 0 && errors.length === 0 && writes === 0;
+console.log(ok ? 'ALL PASS' : `FAIL menus=${menus.length} errors=${errors.join(' | ')} writes=${writes}`);
+await browser.close(); process.exit(ok ? 0 : 1);
