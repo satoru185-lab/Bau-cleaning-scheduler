@@ -2965,7 +2965,11 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
       if (stg && !isDone) {
         const who = stagerFor(stg.item, stg.day, stg.checkouts, claims);
         const override = stagingAssign[histKey] && stagingAssign[histKey].cleaner;
-        const opts = adminCleanerNames.filter(n => !who || n !== who.cleaner).map(n => `<option value="${n}">${n}</option>`).join('')
+        // That day's cleaners first, marked, since staging should go to someone already there (Satoru, Dec 25)
+        const workingThatDay = new Set((stg.checkouts || []).map(c => claims[slotKey(stg.day, c.unit)] && claims[slotKey(stg.day, c.unit)].cleaner).filter(Boolean));
+        const optNames = adminCleanerNames.filter(n => !who || n !== who.cleaner)
+          .sort((a, b) => (workingThatDay.has(b) - workingThatDay.has(a)) || a.localeCompare(b));
+        const opts = optNames.map(n => `<option value="${n}">${n}${workingThatDay.has(n) ? ' (cleaning that day)' : ''}</option>`).join('')
           + (override ? `<option value="__auto">Back to that day's cleaner</option>` : '');
         const whatLine = stg.item.forE
           ? `🏠 Stage ${stg.item.stageUnits.length === 2 ? 'A + B' : stg.item.stageUnits[0]} for Unit E${stg.item.stageUnits.includes('B') ? ' · B living room as 2 singles' : ''}`
