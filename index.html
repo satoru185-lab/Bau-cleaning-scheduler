@@ -1431,7 +1431,7 @@ function stagingNotesHtml(item, size = '0.72rem') {
   } else if (item.guests >= 3 && (item.unit === 'A' || item.unit === 'F')) {
     extra = `<div style="margin-top:0.2rem;color:#8a5020;">🛏 Leave out extra linens (air mattress)</div>`;
   } else if (item.guests >= 3 && item.unit === 'C') {
-    extra = `<div style="margin-top:0.2rem;color:#8a5020;">🛏 Leave out extra linens (sofa bed)</div>`;
+    extra = `<div style="margin-top:0.2rem;color:#8a5020;">🛏 Leave extra linens out for the sofa bed</div>`;
   }
   // Satoru's own note for this staging (admin Schedule), e.g. "Leave the air mattress out"
   const own = stagingAssign[item.key] && stagingAssign[item.key].note;
@@ -2159,7 +2159,7 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
         } else if (unit === 'A' && guests >= 3) {
           linenNote = `<div style="font-size:0.68rem;color:#8a5020;margin-top:0.2rem;">🛏 Leave out extra linens (air mattress)</div>`;
         } else if (unit === 'C' && guests >= 3) {
-          linenNote = `<div style="font-size:0.68rem;color:#8a5020;margin-top:0.2rem;">🛏 Leave out extra linens (sofa bed)</div>`;
+          linenNote = `<div style="font-size:0.68rem;color:#8a5020;margin-top:0.2rem;">🛏 Leave extra linens out for the sofa bed</div>`;
         }
       }
       const sublabel = nightLabel + ((isMe && !isDone) ? ` · ${t('doneBy')} ${doneBy}${earlyMark(doneBy)}` : '');
@@ -3022,7 +3022,7 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
         if ((unit === 'A' || unit === 'F') && guests >= 3) {
           sofaBedWarning = `<div style="font-size:0.63rem;color:#8a5020;margin-top:0.15rem;">🛏 Leave out extra linens (air mattress)</div>`;
         } else if (unit === 'C' && guests >= 3) {
-          sofaBedWarning = `<div style="font-size:0.63rem;color:#8a5020;margin-top:0.15rem;">🛏 Leave out extra linens (sofa bed)</div>`;
+          sofaBedWarning = `<div style="font-size:0.63rem;color:#8a5020;margin-top:0.15rem;">🛏 Leave extra linens out for the sofa bed</div>`;
         }
       }
       cell.innerHTML = `
@@ -4442,7 +4442,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
     const linenWarning = (unit, guests) => {
       if (!guests || guests < 3) return '';
       let msg = '';
-      if (unit === 'C') msg = '🛏️ Extra linens for the sofa bed + extra towels';
+      if (unit === 'C') msg = '🛏️ Leave extra linens out for the sofa bed + extra towels';
       else if (unit === 'A' || unit === 'F') msg = '🛏️ Leave the air mattress, extra linens + extra towels out (no need to set up)';
       if (!msg) return '';
       return `<div style="margin-top:0.5rem;padding:0.4rem 0.6rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;font-size:0.8rem;font-weight:600;color:#7a5700;">${msg}</div>`;
@@ -4482,7 +4482,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
     const linenWarning = (unit, guests) => {
       if (!guests || guests < 3) return '';
       let msg = '';
-      if (unit === 'C') msg = '🛏️ Extra linens for the sofa bed + extra towels';
+      if (unit === 'C') msg = '🛏️ Leave extra linens out for the sofa bed + extra towels';
       else if (unit === 'A' || unit === 'F') msg = '🛏️ Leave the air mattress, extra linens + extra towels out (no need to set up)';
       if (!msg) return '';
       return `<div style="margin-top:0.5rem;padding:0.4rem 0.6rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;font-size:0.8rem;font-weight:600;color:#7a5700;">${msg}</div>`;
@@ -4679,7 +4679,7 @@ function getChecklist(unit, guests) {
   // Determine if extra bed setup is needed
   const needsExtraBed = numGuests >= 3 && (unit === 'A' || unit === 'F' || unit === 'C');
   const extraBedTask = unit === 'C'
-    ? (appLang === 'es' ? '🛏 Dejar ropa de cama extra para sofá-cama' : '🛏 Leave out extra linens for sofa bed')
+    ? (appLang === 'es' ? '🛏 Dejar ropa de cama extra para sofá-cama' : '🛏 Leave extra linens out for the sofa bed')
     : (appLang === 'es' ? '🛏 Dejar ropa de cama extra para colchón inflable' : '🛏 Leave out extra linens for air mattress');
 
   let rooms = base.rooms;
@@ -4976,7 +4976,7 @@ async function showClStagingHint(unit, date) {
       } else if (guests >= 3 && (unit === 'A' || unit === 'C' || unit === 'F')) {
         let extraSetup = '';
         if (unit === 'C') {
-          extraSetup = 'set out <strong>extra linens for the sofa bed</strong>';
+          extraSetup = 'leave <strong>extra linens out for the sofa bed</strong>';
         } else {
           // A or F
           extraSetup = 'leave the <strong>air mattress</strong> and extra linens out (no need to set it up)';
