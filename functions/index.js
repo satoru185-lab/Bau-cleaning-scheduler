@@ -438,7 +438,7 @@ function stagingSentence(item, checkinTime, alsoCleaning) {
 // Satoru's note for a staging (admin Schedule), e.g. "Set up the air mattress"
 function stagingNoteText(item) {
   const n = String(item.note || '').trim().replace(/[.!]+$/, '');
-  return n ? ` Also for ${item.forE ? 'Unit E' : `Unit ${item.unit}`}: ${n}.` : '';
+  return n ? ` Also for ${item.forE ? 'Unit E' : `Unit ${item.unit}`}: ${n.charAt(0).toLowerCase()}${n.slice(1)}.` : '';
 }
 // The 9 AM text: cleanings (if any), then staging. Staging only: its own wording.
 function morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging) {
@@ -514,7 +514,10 @@ async function runMorningReminder(icals) {
     (byCleaner[cleaner] ||= new Set()).add(unit);
   });
   // Staging: check-ins today with no cleaning, given to Satoru's pick or that day's cleaner
-  const staging = stagingNeeds(icals, today);
+  // Units already marked Staged & Ready are left out
+  const stagedSnap = await db.collection('staged').get();
+  const stagedIds = new Set(stagedSnap.docs.map(d => d.id));
+  const staging = stagingNeeds(icals, today).filter(it => !stagedIds.has(`${todayKey}_${it.unit}`));
   const stagingPick = {};
   const stagingNote = {};
   if (staging.length) {

@@ -205,7 +205,7 @@ export function stagingSentence(item, checkinTime, alsoCleaning) {
 // Satoru's note for a staging (admin Schedule), e.g. "Set up the air mattress"
 function stagingNoteText(item) {
   const n = String(item.note || '').trim().replace(/[.!]+$/, '');
-  return n ? ` Also for ${item.forE ? 'Unit E' : `Unit ${item.unit}`}: ${n}.` : '';
+  return n ? ` Also for ${item.forE ? 'Unit E' : `Unit ${item.unit}`}: ${n.charAt(0).toLowerCase()}${n.slice(1)}.` : '';
 }
 export function morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging) {
   const ciOf = it => doneByOf(it.unit) || DEFAULT_DONE_BY;
@@ -268,7 +268,8 @@ async function main() {
   for (const c of cleaners) if (c.name) phoneOf[c.name.toLowerCase()] = (c.phone || '').replace(/\D/g, '');
 
   // Staging: check-ins today with no cleaning
-  const staging = stagingNeeds(rawByUnit, date);
+  const stagedIds = new Set((await listDocs('staged').catch(() => [])).map(d => d.id));
+  const staging = stagingNeeds(rawByUnit, date).filter(it => !stagedIds.has(`${date}_${it.unit}`)); // already Staged & Ready: left out
   const pickOf = {};
   const stagingNote = {};
   for (const d of stagingPicks) { if (d.cleaner) pickOf[d.id] = d.cleaner; if (d.note) stagingNote[d.id] = String(d.note); }
