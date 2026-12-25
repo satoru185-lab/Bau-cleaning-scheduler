@@ -1,0 +1,15 @@
+import { chromium } from 'playwright';
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ timezoneId: 'America/New_York', viewport: { width: 390, height: 844 } });
+await ctx.addInitScript(() => localStorage.setItem('savedUser', JSON.stringify({ name: 'Angelica', role: 'cleaner', accessLevel: 'standard', scheduleDays: 14 })));
+let writes = 0; await ctx.route(/firestore\.googleapis\.com\/.*\/Write\//, r => { writes++; r.abort(); });
+await ctx.route(/ntfy\.sh/, r => r.fulfill({ status: 200, body: '{}' }));
+const page = await ctx.newPage(); const errors = []; page.on('pageerror', e => errors.push(e.message));
+await page.goto(process.argv[2] + '?v=' + Date.now());
+await page.waitForFunction(() => document.querySelector('#next-clean-area .staging-card'), null, { timeout: 90000 });
+await page.waitForTimeout(4000);
+const home = await page.evaluate(() => document.getElementById('next-clean-area').innerText.replace(/\s+/g, ' '));
+console.log('HOME', home);
+const ok = /Unit F 👥 3 guests/.test(home) && /air mattress/i.test(home) && errors.length === 0;
+console.log(ok ? 'ALL PASS' : 'FAIL ' + errors.join(' | '));
+await browser.close(); process.exit(ok ? 0 : 1);
