@@ -1,0 +1,22 @@
+import { chromium } from 'playwright';
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ timezoneId: 'America/New_York', viewport: { width: 390, height: 844 } });
+await ctx.addInitScript(() => localStorage.setItem('savedUser', JSON.stringify({ name: 'Angelica', role: 'cleaner', accessLevel: 'standard', scheduleDays: 14 })));
+let writes = 0; await ctx.route(/firestore\.googleapis\.com\/.*\/Write\//, r => { writes++; r.abort(); });
+const pushes = []; await ctx.route(/ntfy\.sh/, r => { pushes.push(r.request().headers()['title']); r.fulfill({ status: 200, body: '{}' }); });
+const page = await ctx.newPage(); const errors = []; page.on('pageerror', e => errors.push(e.message));
+const logs = []; page.on('console', m => logs.push(m.text()));
+const navs = []; page.on('framenavigated', f => navs.push(f.url()));
+await page.goto(process.argv[2] + '?v=' + Date.now());
+await page.waitForFunction(() => document.querySelector('#next-clean-area .staging-card'), null, { timeout: 90000 });
+await page.waitForTimeout(4000);
+const home = await page.evaluate(() => document.getElementById('next-clean-area').innerText.replace(/\s+/g, ' '));
+console.log('HOME', home);
+const btn = page.locator('#next-clean-area .staging-card', { hasText: 'Unit F' }).locator('button.stage-btn');
+let tapped = false;
+if (await btn.count() && await btn.isEnabled()) { await btn.click(); tapped = true; await page.waitForTimeout(2500); }
+const sms = [...logs, ...navs].filter(x => /sms:/.test(x));
+console.log('PUSHES', JSON.stringify(pushes)); console.log('SMS', sms.join(' | '));
+const ok = tapped && sms.some(x => /8456168631/.test(x) && /staged/.test(decodeURIComponent(x))) && errors.length === 0;
+console.log(ok ? 'ALL PASS' : `FAIL tapped=${tapped} errors=${errors.join(' | ')}`);
+await browser.close(); process.exit(ok ? 0 : 1);
