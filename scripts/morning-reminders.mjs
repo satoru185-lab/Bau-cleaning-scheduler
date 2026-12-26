@@ -207,14 +207,28 @@ function stagingNoteText(item) {
   const n = String(item.note || '').trim().replace(/[.!]+$/, '');
   return n ? ` Also for ${item.forE ? 'Unit E' : `Unit ${item.unit}`}: ${n.charAt(0).toLowerCase()}${n.slice(1)}.` : '';
 }
-export function morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging) {
+export function morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging, linensOf = () => null) {
   const ciOf = it => doneByOf(it.unit) || DEFAULT_DONE_BY;
+  // Extra linens for the units this cleaner cleans or stages today (3+ guests, or switched on by Satoru)
+  const linenUnits = [...new Set([...units, ...stageItems.filter(it => !it.forE).map(it => it.unit)])].sort();
+  const linens = linenUnits.map(u => linenSentence(u, linensOf(u))).filter(Boolean).map(x => ' ' + x).join('');
   if (!units.size) {
-    return `Good morning ${name}! ${stageItems.map(it => stagingSentence(it, ciOf(it), false) + stagingNoteText(it)).join(' ')} ` +
+    return `Good morning ${name}! ${stageItems.map(it => stagingSentence(it, ciOf(it), false) + stagingNoteText(it)).join(' ')}${linens} ` +
            `What time are you planning to stop by?`;
   }
   const stage = stageItems.length ? ` ${stageItems.map(it => stagingSentence(it, ciOf(it), true) + stagingNoteText(it)).join(' ')}` : '';
-  return reminderText(name, units, doneByOf, eCheckinToday && !eBedsByStaging).replace(' What time are you planning to arrive?', `${stage} What time are you planning to arrive?`);
+  return reminderText(name, units, doneByOf, eCheckinToday && !eBedsByStaging).replace(' What time are you planning to arrive?', `${stage}${linens} What time are you planning to arrive?`);
+}
+// Same wording as the app: A and F leave the air mattress and linens out (no setup), C linens for the sofa bed.
+// info = { guests, on } for the guests checking in today; null = nothing to add.
+function linenSentence(unit, info) {
+  if (!info || !['A', 'C', 'F'].includes(unit)) return '';
+  const g = info.guests || 0;
+  if (g < 3 && !info.on) return '';
+  const why = g >= 3 ? `Unit ${unit} has ${g} guests checking in` : `The Unit ${unit} guests asked for extra linens`;
+  return unit === 'C'
+    ? `${why}, so please leave extra linens out for the sofa bed.`
+    : `${why}, so please leave the air mattress and extra linens out (no need to set it up).`;
 }
 
 function asciiOnly(str) {
@@ -250,14 +264,27 @@ async function main() {
   const eCheckinToday = eChecksInOn((icalCache.find(d => d.id === 'E') || {}).raw, date);
   const checkinTime = {};
   const resTime = {}; // Airbnb code -> check-in time read from Airbnb's emails (Gmail sync script)
+  const resGuests = {}, ciGuests = {}, ciLinens = {};
   for (const c of checkins) {
-    if (c.id.startsWith('res_')) { if (timeToMin(c.checkinTime) != null) resTime[c.id.slice(4)] = c.checkinTime; continue; }
+    if (c.id.startsWith('res_')) {
+      if (timeToMin(c.checkinTime) != null) resTime[c.id.slice(4)] = c.checkinTime;
+      if (c.guests) resGuests[c.id.slice(4)] = parseInt(c.guests, 10);
+      continue;
+    }
     if (c.time) checkinTime[c.id] = c.time;
+    if (c.guests) ciGuests[c.id] = parseInt(c.guests, 10);
+    if (c.extraLinens) ciLinens[c.id] = true;
   }
   // Time set on the admin Schedule wins, then Airbnb's email, then (A/B) Unit E's. Same order as the app.
   const autoOf = unit => { const code = codeStartingOn(rawByUnit[unit], date); return code ? resTime[code] || null : null; };
   const ownTime = unit => checkinTime[`${date}_${unit}_ci`] || autoOf(unit);
   const doneByOf = unit => ownTime(unit) || ((unit === 'A' || unit === 'B') ? ownTime('E') : null);
+  // Guests checking in today (count set on the admin Schedule, else Airbnb's email) and the extra linens switch
+  const linensOf = unit => {
+    const key = `${date}_${unit}_ci`;
+    const code = codeStartingOn(rawByUnit[unit], date);
+    return { guests: ciGuests[key] || (code ? resGuests[code] : 0) || 0, on: !!ciLinens[key] };
+  };
 
   const byCleaner = {};
   for (const c of claims) {
@@ -287,7 +314,7 @@ async function main() {
   for (const name of names) {
     const units = byCleaner[name] || new Set();
     const stageItems = stageByCleaner[name] || [];
-    const text  = morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging);
+    const text  = morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging, linensOf);
     const phone = phoneOf[name.toLowerCase()] || '';
     const stagePart = stageItems.map(stagingLabel).join(', ');
     const what = units.size ? `${unitList(units)}${stagePart ? ` + stage ${stagePart}` : ''}` : `Stage ${stagePart}`;

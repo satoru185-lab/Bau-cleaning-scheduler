@@ -1447,9 +1447,9 @@ function stagingNotesHtml(item, size = '0.72rem') {
   if (item.forE) {
     const units = item.stageUnits.length === 2 ? (appLang === 'es' ? 'las unidades A y B' : 'Units A and B') : `${appLang === 'es' ? 'la unidad' : 'Unit'} ${item.stageUnits[0]}`;
     extra = `<div style="margin-top:0.3rem;padding:0.35rem 0.55rem;background:#fff3cd;border:1.5px solid #f0c040;border-radius:5px;color:#5c4300;">🏠 <strong>${t('stageEUnits', units)}</strong>${item.stageUnits.includes('B') ? `<br>🛏 ${t('unitESetup')}` : ''}</div>`;
-  } else if (item.guests >= 3 && (item.unit === 'A' || item.unit === 'F')) {
+  } else if (extraLinensFor(item.key.split('_')[0], item.unit, item.guests) && (item.unit === 'A' || item.unit === 'F')) {
     extra = `<div style="margin-top:0.2rem;color:#8a5020;">🛏 Leave out extra linens (air mattress)</div>`;
-  } else if (item.guests >= 3 && item.unit === 'C') {
+  } else if (extraLinensFor(item.key.split('_')[0], item.unit, item.guests) && item.unit === 'C') {
     extra = `<div style="margin-top:0.2rem;color:#8a5020;">🛏 Leave extra linens out for the sofa bed</div>`;
   }
   // Satoru's own note for this staging (admin Schedule), e.g. "Leave the air mattress out"
@@ -2172,12 +2172,12 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
       const guestCountLine = guests ? `<div style="font-size:0.68rem;color:var(--muted);margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in${eToday ? ' · <strong>Unit E</strong> (A+B as one)' : ''}</div>` : '';
       // Unit E check-in next (A+B as one): Unit B living room as 2 single beds, see unitENoteHtml
       let linenNote = unitENoteHtml(slot, '0.72rem');
-      if (guests && !linenNote) {
-        if (unit === 'F' && guests >= 3) {
+      if (!linenNote && extraLinensFor(day, unit, guests)) {
+        if (unit === 'F') {
           linenNote = `<div style="font-size:0.68rem;color:#8a5020;margin-top:0.2rem;">🛏 Leave out extra linens (air mattress)</div>`;
-        } else if (unit === 'A' && guests >= 3) {
+        } else if (unit === 'A') {
           linenNote = `<div style="font-size:0.68rem;color:#8a5020;margin-top:0.2rem;">🛏 Leave out extra linens (air mattress)</div>`;
-        } else if (unit === 'C' && guests >= 3) {
+        } else if (unit === 'C') {
           linenNote = `<div style="font-size:0.68rem;color:#8a5020;margin-top:0.2rem;">🛏 Leave extra linens out for the sofa bed</div>`;
         }
       }
@@ -2927,6 +2927,12 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
               ${guestOpts}
             </select>
           </div>
+          ${(unit === 'A' || unit === 'C' || unit === 'F') ? ((guests || 0) >= 3
+            ? `<div class="linens-auto" style="font-size:0.62rem;color:#8a5020;margin-top:0.2rem;">🛏 Extra linens: on (3+ guests)</div>`
+            : `<label class="linens-toggle" style="display:flex;align-items:center;gap:0.25rem;font-size:0.64rem;color:#8a5020;margin-top:0.2rem;cursor:pointer;">
+                <input type="checkbox" ${checkinLinens[ciKey] ? 'checked' : ''} onchange="setCheckinLinens('${ciKey}','${dayKey(day)}','${unit}',this.checked)" style="margin:0;">
+                🛏 Extra linens${unit === 'C' ? ' (sofa bed)' : ' + air mattress'}
+              </label>`) : ''}
         </div>`;
       }
 
@@ -3041,10 +3047,10 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
         sofaBedWarning = unitENoteHtml(row, '0.63rem');
       } else if (unit === 'E' && isCheckin) {
         sofaBedWarning = `<div style="font-size:0.63rem;color:#8a5020;margin-top:0.15rem;">🛏 ${t('unitESetup')}</div>`;
-      } else if (isCheckin && guests) {
-        if ((unit === 'A' || unit === 'F') && guests >= 3) {
+      } else if (isCheckin && extraLinensFor(day, unit, guests)) {
+        if (unit === 'A' || unit === 'F') {
           sofaBedWarning = `<div style="font-size:0.63rem;color:#8a5020;margin-top:0.15rem;">🛏 Leave out extra linens (air mattress)</div>`;
-        } else if (unit === 'C' && guests >= 3) {
+        } else if (unit === 'C') {
           sofaBedWarning = `<div style="font-size:0.63rem;color:#8a5020;margin-top:0.15rem;">🛏 Leave extra linens out for the sofa bed</div>`;
         }
       }
@@ -3342,6 +3348,9 @@ let checkinGuests = {};
 let reservationGuests = {};
 // reservationTimes cache: Airbnb confirmation code → check-in time read from Airbnb's emails (same script)
 let reservationTimes = {};
+// checkinLinens cache: key → true when Satoru asked for extra linens / air mattress on that check-in,
+// even with fewer than 3 guests (Satoru, Dec 26)
+let checkinLinens = {};
 const GUEST_OPTIONS = [1,2,3,4,5,6];
 
 async function loadCheckinTimes() {
@@ -3356,8 +3365,25 @@ async function loadCheckinTimes() {
     }
     if (data.time) checkinTimes[d.id] = data.time;
     if (data.guests) checkinGuests[d.id] = data.guests;
+    if (data.extraLinens) checkinLinens[d.id] = true;
   });
 }
+
+// Extra linens (A and F: air mattress + linens left out; C: linens for the sofa bed): 3+ guests,
+// or Satoru switched it on for that check-in on the admin Schedule
+function extraLinensFor(day, unit, guests) {
+  if (unit !== 'A' && unit !== 'C' && unit !== 'F') return false;
+  const dk = typeof day === 'string' ? day : dayKey(day);
+  return (guests || 0) >= 3 || !!checkinLinens[`${dk}_${unit}_ci`];
+}
+
+window.setCheckinLinens = async function(key, date, unit, on) {
+  const { doc, setDoc } = window._fb;
+  if (on) checkinLinens[key] = true; else delete checkinLinens[key];
+  _redrawAdmin();
+  logActivity('admin_assign', `Extra linens ${on ? 'on' : 'off'} for Unit ${unit} check-in · ${_adminDateLabel(date)}`, { unit, date });
+  await setDoc(doc(db, 'checkins', key), { date, unit, extraLinens: !!on }, { merge: true });
+};
 
 // Manual guest count wins; fall back to anything parsed from iCal
 function guestsFor(day, unit, fallback) {
@@ -4469,8 +4495,8 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
   } else if (todaySlots.length > 0) {
     // Show each today slot as its own card
     // Helper: linen+towel warning for 3+ guests in units that need extra setup
-    const linenWarning = (unit, guests) => {
-      if (!guests || guests < 3) return '';
+    const linenWarning = (unit, guests, day) => {
+      if (!extraLinensFor(day, unit, guests)) return '';
       let msg = '';
       if (unit === 'C') msg = '🛏️ Leave extra linens out for the sofa bed + extra towels';
       else if (unit === 'A' || unit === 'F') msg = '🛏️ Leave the air mattress, extra linens + extra towels out (no need to set up)';
@@ -4500,7 +4526,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
           </div>
           ${coverHtml}
         </div>
-        ${unitENoteHtml(slot) || linenWarning(unit, guests)}
+        ${unitENoteHtml(slot) || linenWarning(unit, guests, day)}
         <button class="open-checklist" onclick="${slot.eMerged ? `openChecklist('E','${dayKey(day)}','${nights||0}','${guests||0}','E','AB')` : `openChecklist('${unit}','${dayKey(day)}','${nights||0}','${guests||0}','${eToday?'E':''}')`}">
           ${t('openChecklist')}
         </button>`;
@@ -4510,8 +4536,8 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
   } else {
     addStagingCards(); // staging today comes before the next cleaning
     // No cleans today — show ALL upcoming cleans on the soonest date (may be multiple units)
-    const linenWarning = (unit, guests) => {
-      if (!guests || guests < 3) return '';
+    const linenWarning = (unit, guests, day) => {
+      if (!extraLinensFor(day, unit, guests)) return '';
       let msg = '';
       if (unit === 'C') msg = '🛏️ Leave extra linens out for the sofa bed + extra towels';
       else if (unit === 'A' || unit === 'F') msg = '🛏️ Leave the air mattress, extra linens + extra towels out (no need to set up)';
@@ -4544,7 +4570,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
           </div>
           ${coverHtml}
         </div>
-        ${unitENoteHtml(slot) || linenWarning(unit, guests)}
+        ${unitENoteHtml(slot) || linenWarning(unit, guests, day)}
         <button class="open-checklist" disabled style="opacity:0.4;cursor:not-allowed;" title="Only available on the day of the clean">
           ${t('openChecklist')}
         </button>
@@ -4710,7 +4736,8 @@ function getChecklist(unit, guests) {
   const numGuests = guests || (typeof clState !== 'undefined' ? clState.guests : 0) || 0;
 
   // Determine if extra bed setup is needed
-  const needsExtraBed = numGuests >= 3 && (unit === 'A' || unit === 'F' || unit === 'C');
+  const needsExtraBed = (unit === 'A' || unit === 'F' || unit === 'C') &&
+    (numGuests >= 3 || !!(typeof clState !== 'undefined' && clState && clState.date && checkinLinens[`${clState.date}_${unit}_ci`]));
   const extraBedTask = unit === 'C'
     ? (appLang === 'es' ? '🛏 Dejar ropa de cama extra para sofá-cama' : '🛏 Leave extra linens out for the sofa bed')
     : (appLang === 'es' ? '🛏 Dejar ropa de cama extra para colchón inflable' : '🛏 Leave out extra linens for air mattress');
@@ -5008,7 +5035,7 @@ async function showClStagingHint(unit, date) {
       let linenReminder = '';
       if (eSlot.eToday) {
         linenReminder = unitENoteHtml(eSlot, '0.88rem', true);
-      } else if (guests >= 3 && (unit === 'A' || unit === 'C' || unit === 'F')) {
+      } else if (extraLinensFor(date, unit, guests)) {
         let extraSetup = '';
         if (unit === 'C') {
           extraSetup = 'leave <strong>extra linens out for the sofa bed</strong>';
@@ -5018,7 +5045,7 @@ async function showClStagingHint(unit, date) {
         }
         linenReminder = `
           <div style="margin-top:0.55rem;padding:0.55rem 0.75rem;background:#fff8e1;border:1.5px solid #f0c040;border-radius:6px;font-size:0.85rem;line-height:1.6;">
-            🛏️ <strong>${guests} guests</strong> — please ${extraSetup} and leave <strong>extra towels</strong>
+            🛏️ ${guests ? `<strong>${guests} guest${guests !== 1 ? 's' : ''}</strong> — ` : ''}please ${extraSetup} and leave <strong>extra towels</strong>
           </div>`;
       }
 

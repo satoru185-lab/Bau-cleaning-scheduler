@@ -441,14 +441,28 @@ function stagingNoteText(item) {
   return n ? ` Also for ${item.forE ? 'Unit E' : `Unit ${item.unit}`}: ${n.charAt(0).toLowerCase()}${n.slice(1)}.` : '';
 }
 // The 9 AM text: cleanings (if any), then staging. Staging only: its own wording.
-function morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging) {
+function morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging, linensOf = () => null) {
   const ciOf = it => doneByOf(it.unit) || DEFAULT_DONE_BY;
+  // Extra linens for the units this cleaner cleans or stages today (3+ guests, or switched on by Satoru)
+  const linenUnits = [...new Set([...units, ...stageItems.filter(it => !it.forE).map(it => it.unit)])].sort();
+  const linens = linenUnits.map(u => linenSentence(u, linensOf(u))).filter(Boolean).map(x => ' ' + x).join('');
   if (!units.size) {
-    return `Good morning ${name}! ${stageItems.map(it => stagingSentence(it, ciOf(it), false) + stagingNoteText(it)).join(' ')} ` +
+    return `Good morning ${name}! ${stageItems.map(it => stagingSentence(it, ciOf(it), false) + stagingNoteText(it)).join(' ')}${linens} ` +
            `What time are you planning to stop by?`;
   }
   const stage = stageItems.length ? ` ${stageItems.map(it => stagingSentence(it, ciOf(it), true) + stagingNoteText(it)).join(' ')}` : '';
-  return reminderText(name, units, doneByOf, eCheckinToday && !eBedsByStaging).replace(' What time are you planning to arrive?', `${stage} What time are you planning to arrive?`);
+  return reminderText(name, units, doneByOf, eCheckinToday && !eBedsByStaging).replace(' What time are you planning to arrive?', `${stage}${linens} What time are you planning to arrive?`);
+}
+// Same wording as the app: A and F leave the air mattress and linens out (no setup), C linens for the sofa bed.
+// info = { guests, on } for the guests checking in today; null = nothing to add.
+function linenSentence(unit, info) {
+  if (!info || !['A', 'C', 'F'].includes(unit)) return '';
+  const g = info.guests || 0;
+  if (g < 3 && !info.on) return '';
+  const why = g >= 3 ? `Unit ${unit} has ${g} guests checking in` : `The Unit ${unit} guests asked for extra linens`;
+  return unit === 'C'
+    ? `${why}, so please leave extra linens out for the sofa bed.`
+    : `${why}, so please leave the air mattress and extra linens out (no need to set it up).`;
 }
 
 // A claim is a real cleaning only if that unit has a checkout today
@@ -542,11 +556,18 @@ async function runMorningReminder(icals) {
 
   const checkinTime = {};
   const resTime = {}; // Airbnb code -> check-in time read from Airbnb's emails (Gmail sync script)
+  const resGuests = {}, ciGuests = {}, ciLinens = {};
   const checkinSnap = await db.collection('checkins').get();
   checkinSnap.forEach(d => {
     const data = d.data();
-    if (d.id.startsWith('res_')) { if (timeToMin(data.checkinTime) != null) resTime[d.id.slice(4)] = data.checkinTime; return; }
+    if (d.id.startsWith('res_')) {
+      if (timeToMin(data.checkinTime) != null) resTime[d.id.slice(4)] = data.checkinTime;
+      if (data.guests) resGuests[d.id.slice(4)] = parseInt(data.guests, 10);
+      return;
+    }
     if (data.time) checkinTime[d.id] = data.time;
+    if (data.guests) ciGuests[d.id] = parseInt(data.guests, 10);
+    if (data.extraLinens) ciLinens[d.id] = true;
   });
   // Time set on the admin Schedule wins, then Airbnb's email, then (A/B) Unit E's. Same order as ciTimeSource in index.html.
   const autoOf = unit => {
@@ -555,6 +576,12 @@ async function runMorningReminder(icals) {
   };
   const ownTime = unit => checkinTime[`${todayKey}_${unit}_ci`] || autoOf(unit);
   const doneByOf = unit => ownTime(unit) || ((unit === 'A' || unit === 'B') ? ownTime('E') : null);
+  // Guests checking in today (count set on the admin Schedule, else Airbnb's email) and the extra linens switch
+  const linensOf = unit => {
+    const key = `${todayKey}_${unit}_ci`;
+    const ev = (icals[unit] || []).find(e => e.code && sameDay(e.start, today));
+    return { guests: ciGuests[key] || (ev ? resGuests[ev.code] : 0) || 0, on: !!ciLinens[key] };
+  };
 
   const phones = {};
   const cleanersSnap = await db.collection('cleaners').get();
@@ -572,7 +599,7 @@ async function runMorningReminder(icals) {
   for (const name of names) {
     const units = byCleaner[name] || new Set();
     const stageItems = stageByCleaner[name] || [];
-    const text  = morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging);
+    const text  = morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging, linensOf);
     const phone = phones[name.toLowerCase()] || '';
     const actions = phone ? { Actions: `view, Text ${name}, sms:${phone}&body=${encodeURIComponent(text)}, clear=true` } : {};
     const stagePart = stageItems.map(stagingLabel).join(', ');
