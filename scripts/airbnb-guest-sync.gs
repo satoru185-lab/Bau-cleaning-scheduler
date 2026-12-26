@@ -8,6 +8,10 @@
  * count and check-in time show up on the right unit and day automatically.
  * A check-in time set by hand on the app's admin Schedule always wins.
  *
+ * Dec 26 update: also reads Airbnb's change (alteration) emails, so guests added after
+ * booking update the app. Paste this whole file over Code.gs and Save; the 15-minute
+ * timer keeps running, nothing else to do.
+ *
  * UPDATING from the guest-count-only version: open the existing project at
  * https://script.google.com, replace everything in Code.gs with this file,
  * Save, then choose "setup" → Run once. Then Run "testParse" and look at the
@@ -32,6 +36,9 @@ const SEARCH =
   'subject:"Reservation confirmed" OR subject:"Reservation altered" OR ' +
   'subject:"Reservation updated" OR subject:"Reservation change" OR ' +
   'subject:"Instant Booking" OR subject:"New booking" OR subject:"booking confirmed" OR ' +
+  // Changes after booking (guests added, dates moved): Airbnb's alteration emails (Satoru, Dec 26)
+  'subject:altered OR subject:alteration OR subject:"has been changed" OR subject:"has been updated" OR ' +
+  'subject:"change accepted" OR subject:"trip has changed" OR subject:"reservation has changed" OR ' +
   '"check-in time" OR "check in time")';
 
 function setup() {
@@ -77,29 +84,58 @@ function syncGuestCounts() {
 
 /** Returns { code, guests, time } (guests or time may be null) or null. Exposed for testing with testParse(). */
 function parseReservationEmail(subject, body) {
-  const text = (body || '').replace(/\r/g, '');
+  const text = (body || '').replace(/\r/g, '').replace(/\u00a0/g, ' ');
   const codeM = text.match(/\b(HM[A-Z0-9]{8})\b/) || (subject || '').match(/\b(HM[A-Z0-9]{8})\b/);
   if (!codeM) return null;
   const time = parseCheckinTime(text);
-
-  let guests = null;
-  // "3 adults, 1 child, 1 infant" (infants don't need a bed, so not counted)
-  const adults   = text.match(/(\d+)\s+adults?\b/i);
-  const children = text.match(/(\d+)\s+(?:children|child)\b/i);
-  if (adults) guests = parseInt(adults[1], 10) + (children ? parseInt(children[1], 10) : 0);
-  // "3 guests"
-  if (!guests) {
-    const g = text.match(/(\d+)\s+guests?\b/i);
-    if (g) guests = parseInt(g[1], 10);
-  }
-  // "Guests\n3"
-  if (!guests) {
-    const g2 = text.match(/\bGuests?\s*[:\n]\s*(\d+)/i);
-    if (g2) guests = parseInt(g2[1], 10);
-  }
+  const subj = subject || '';
+  // A change the guest only asked for (not accepted yet) doesn't change the booking
+  const pendingRequest = /request/i.test(subj) && !/accepted|approved|confirmed/i.test(subj);
+  // Alteration / change emails can list the old and the new numbers: take the new one
+  const isChange = /alter|chang|updat/i.test(subj) || /\b(?:was|previously|originally|before)\b[^\n]{0,40}\bguests?\b/i.test(text);
+  let guests = pendingRequest ? null : (isChange ? newGuestCount(text) : guestCount(text));
   if (!guests || guests > 16) guests = null;
   if (!guests && !time) return null;
   return { code: codeM[1], guests: guests, time: time };
+}
+
+// Guest count in a piece of text: "3 adults, 1 child" (infants not counted), "3 guests", "Guests\n3"
+function guestCount(text) {
+  const adults   = text.match(/(\d+)\s+adults?\b/i);
+  const children = text.match(/(\d+)\s+(?:children|child)\b/i);
+  if (adults) return parseInt(adults[1], 10) + (children ? parseInt(children[1], 10) : 0);
+  const g = text.match(/(\d+)\s+guests?\b/i);
+  if (g) return parseInt(g[1], 10);
+  const g2 = text.match(/\bGuests?\s*[:\n]\s*(\d+)/i);
+  if (g2) return parseInt(g2[1], 10);
+  return null;
+}
+
+// The new guest count in a change email that may also show the old one
+function newGuestCount(text) {
+  // Drop old values shown in brackets: "3 adults (was 1 adult)"
+  text = text.replace(/\((?:was|previously|originally|before)[^)]*\)/gi, ' ');
+  // "1 guest → 3 guests", "1 guest to 3 guests", "from 1 to 3 guests"
+  const arrow = text.match(/(\d+)\s*(?:adults?|guests?)?[^\n\d]{0,20}?(?:→|->|=>|\bto\b)\s*(\d+)\s+(?:adults?|guests?)\b/i);
+  if (arrow) {
+    const tail = text.slice(arrow.index + arrow[0].length - (arrow[0].length - arrow[0].search(/(?:→|->|=>|\bto\b)/i)));
+    return guestCount(tail) || parseInt(arrow[2], 10);
+  }
+  // A "New" / "Updated" / "Now" section: read the count right after it
+  const marked = text.match(/\b(?:new|updated|now|changed to)\b[^\n]{0,30}\n?[\s\S]{0,200}/i);
+  if (marked) {
+    const n = guestCount(marked[0]);
+    if (n) return n;
+  }
+  // Otherwise the last count in the email (old details usually come first)
+  const all = [...text.matchAll(/(\d+)\s+(adults?|guests?)\b/gi)];
+  if (!all.length) return guestCount(text);
+  const last = all[all.length - 1];
+  if (/adult/i.test(last[2])) {
+    const after = text.slice(last.index, last.index + 60).match(/(\d+)\s+(?:children|child)\b/i);
+    return parseInt(last[1], 10) + (after ? parseInt(after[1], 10) : 0);
+  }
+  return parseInt(last[1], 10);
 }
 
 // '1:00 PM' style, or null. Only times from 9 AM to 9 PM count as a check-in time.
