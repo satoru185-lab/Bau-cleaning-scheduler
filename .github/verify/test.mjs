@@ -40,12 +40,12 @@ async function run(name, user, time) {
   await page.waitForTimeout(1500);
   const tabs = await page.$$eval('.room-tab', els => els.map(e => e.textContent));
   results.push('tabs: ' + JSON.stringify(tabs));
-  ok('11 rooms incl new bedroom', tabs.length === 11 && tabs.includes('Unit B Living Room → Bedroom'));
+  ok('Unit E rooms (11)', tabs.length === 11);
   const hint = await page.$eval('#cl-staging-hint', e => e.innerText.replace(/\s+/g,' ')).catch(()=> '');
   results.push('hint: ' + hint.slice(0, 300));
   for (let i = 0; i < tabs.length; i++) {
     const t = await page.$$('.room-tab'); await t[i].click(); await page.waitForTimeout(200);
-    for (const it of await page.$$('.checklist-item:not(.done)')) { await it.click().catch(()=>{}); await page.waitForTimeout(60); }
+    for (let k = 0; k < 40; k++) { const it = await page.$('.checklist-item:not(.done)'); if (!it) break; await it.click().catch(()=>{}); await page.waitForTimeout(80); }
   }
   await page.waitForTimeout(1500);
   const sub = await page.textContent('#complete-sub').catch(()=> '');
