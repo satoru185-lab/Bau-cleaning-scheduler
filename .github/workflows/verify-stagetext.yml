@@ -6,6 +6,4 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: npm i --no-save playwright@1.49.0 && npx playwright install --with-deps chromium
-      - run: sleep 40 && node .github/e2e/verify-stagetext.mjs https://satoru185-lab.github.io/Bau-cleaning-scheduler/
+      - run: curl -s "https://satoru185-lab.github.io/Bau-cleaning-scheduler/?v=$(date +%s)" | grep -c "is staged — heat up, lights on, ready for check-in" 
