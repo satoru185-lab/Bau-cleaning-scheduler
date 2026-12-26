@@ -1353,6 +1353,25 @@ function withUnitE(icals, day, slot) {
   if (eToday && slot.unit !== 'E') out.guests = guestsFor(day, 'E', getGuests(icals['E'] || [], day)) || slot.guests;
   return out;
 }
+// When Unit E checks in and the same cleaner has both the A and the B cleaning that day, she gets
+// one Unit E cleaning card (one checklist, logged once as Unit E) in place of an A card and a B card
+// (Satoru, Dec 26). Returns the slots with the B slot dropped and the A slot turned into Unit E.
+function mergeUnitESlots(slots) {
+  const out = [];
+  for (const s of slots) {
+    if (s.unit === 'B' && s.eToday && slots.some(o => o.unit === 'A' && o.eToday && sameDay(o.day, s.day))) continue;
+    if (s.unit === 'A' && s.eToday && slots.some(o => o.unit === 'B' && o.eToday && sameDay(o.day, s.day))) {
+      out.push({ ...s, eMerged: true, coveredUnits: ['A', 'B'] });
+    } else out.push(s);
+  }
+  return out;
+}
+// History docs of a merged Unit E cleaning (id date_E) also count as done for date_A and date_B
+function addCompletedKeys(set, d) {
+  set.add(d.id);
+  const r = d.data() || {};
+  if (Array.isArray(r.coveredUnits) && r.date) r.coveredUnits.forEach(u => set.add(`${r.date}_${u}`));
+}
 function unitEDateLabel(d) {
   return d.toLocaleDateString(appLang === 'es' ? 'es-US' : 'en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 }
@@ -2038,7 +2057,7 @@ async function loadCleanerSchedule() {
   onSnapshot(collection(db, 'history'), histSnap => {
     completedKeys = new Set();
     histSnap.forEach(d => {
-      if (d.data().cleaner === currentUser.name) completedKeys.add(d.id);
+      if (d.data().cleaner === currentUser.name) addCompletedKeys(completedKeys, d);
     });
     rerender();
     loadMyHistory();
@@ -2663,7 +2682,7 @@ async function loadAdminSchedule() {
 
   onSnapshot(collection(db, 'history'), histSnap => {
     adminCompletedKeys = new Set();
-    histSnap.forEach(d => { adminCompletedKeys.add(d.id); });
+    histSnap.forEach(d => { addCompletedKeys(adminCompletedKeys, d); });
     const first = !historyLoaded;
     historyLoaded = true;
     if (first) housekeepClaims();
@@ -3580,7 +3599,7 @@ window.renderPreviewSchedule = async function renderPreviewSchedule() {
     onSnapshot(collection(db, 'history'), snap => {
       const name = window._previewCleanerName || '';
       _previewCompletedKeys = new Set();
-      snap.forEach(d => { if (!name || d.data().cleaner === name) _previewCompletedKeys.add(d.id); });
+      snap.forEach(d => { if (!name || d.data().cleaner === name) addCompletedKeys(_previewCompletedKeys, d); });
       if (document.getElementById('admin-preview').style.display !== 'none') window._doRenderPreview();
     });
   }
@@ -4390,6 +4409,9 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
     mySlots.push(withUnitE(icals, day, { day, unit, nights, guests: guestsFor(day, unit, icalGuests), key, combinedE }));
   }
   mySlots.sort((a, b) => a.day - b.day || a.unit.localeCompare(b.unit));
+  // Unit E check-in with both A and B claimed by this cleaner: one Unit E card
+  const merged = mergeUnitESlots(mySlots);
+  mySlots.length = 0; mySlots.push(...merged);
 
   // Split into today's cleans vs upcoming
   const todaySlots = mySlots.filter(s => sameDay(s.day, new Date()));
@@ -4461,9 +4483,10 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
       const nightLabel = (nights && _acc === 'full') ? ` · ${nights} night${nights===1?'':'s'}` : '';
       const ciKey = `${dayKey(day)}_${unit}_ci`;
       const doneBy = ciTime(ciKey);
-      const unitDisplay = eToday && unit !== 'E' ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
+      const unitDisplay = slot.eMerged ? `Unit E <span style="font-size:0.75rem;opacity:0.75;">(A + B)</span>`
+        : eToday && unit !== 'E' ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
       const guestLine = guests ? `<div style="font-size:0.82rem;color:#2a5a8c;margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in · by ${doneBy}${earlyMark(doneBy)}</div>` : '';
-      const coverSrc = (UNIT_CHECKLISTS[unit]||{}).coverPhoto || '';
+      const coverSrc = (UNIT_CHECKLISTS[slot.eMerged ? 'E' : unit]||{}).coverPhoto || '';
       const coverHtml = coverSrc ? `<img src="${coverSrc}" style="width:72px;height:72px;object-fit:cover;border-radius:8px;flex-shrink:0;border:2px solid rgba(255,255,255,0.6);" />` : '';
       const card = document.createElement('div');
       card.className = 'next-clean-card';
@@ -4478,7 +4501,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
           ${coverHtml}
         </div>
         ${unitENoteHtml(slot) || linenWarning(unit, guests)}
-        <button class="open-checklist" onclick="openChecklist('${unit}','${dayKey(day)}','${nights||0}','${guests||0}','${eToday?'E':''}')">
+        <button class="open-checklist" onclick="${slot.eMerged ? `openChecklist('E','${dayKey(day)}','${nights||0}','${guests||0}','E','AB')` : `openChecklist('${unit}','${dayKey(day)}','${nights||0}','${guests||0}','${eToday?'E':''}')`}">
           ${t('openChecklist')}
         </button>`;
       area.appendChild(card);
@@ -4504,9 +4527,10 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
       const nightLabel = (nights && _acc === 'full') ? ` · ${nights} night${nights===1?'':'s'}` : '';
       const ciKey = `${dayKey(day)}_${unit}_ci`;
       const doneBy = ciTime(ciKey);
-      const unitDisplay = eToday && unit !== 'E' ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
+      const unitDisplay = slot.eMerged ? `Unit E <span style="font-size:0.75rem;opacity:0.75;">(A + B)</span>`
+        : eToday && unit !== 'E' ? `Unit ${unit} <span style="font-size:0.75rem;opacity:0.75;">(Unit E)</span>` : `Unit ${unit}`;
       const guestLine = guests ? `<div style="font-size:0.82rem;color:#2a5a8c;margin-top:0.2rem;">👥 ${guests} guest${guests!==1?'s':''} checking in · by ${doneBy}${earlyMark(doneBy)}</div>` : '';
-      const coverSrc = (UNIT_CHECKLISTS[unit]||{}).coverPhoto || '';
+      const coverSrc = (UNIT_CHECKLISTS[slot.eMerged ? 'E' : unit]||{}).coverPhoto || '';
       const coverHtml = coverSrc ? `<img src="${coverSrc}" style="width:72px;height:72px;object-fit:cover;border-radius:8px;flex-shrink:0;border:2px solid rgba(255,255,255,0.6);" />` : '';
       const card = document.createElement('div');
       card.className = 'next-clean-card';
@@ -4557,7 +4581,8 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
     row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:0.5rem 0;border-bottom:1px solid var(--border);';
     const dateLabel = formatDay(day);
     const nightLabel = (nights && _acc === 'full') ? `<span style="color:var(--muted);font-size:0.72rem;"> · ${nights}n</span>` : '';
-    const unitLabel = eToday && unit !== 'E' ? `Unit ${unit} <span style="color:var(--muted);font-size:0.7rem;">(Unit E)</span>` : `Unit ${unit}`;
+    const unitLabel = upSlot.eMerged ? `Unit E <span style="color:var(--muted);font-size:0.7rem;">(A + B)</span>`
+      : eToday && unit !== 'E' ? `Unit ${unit} <span style="color:var(--muted);font-size:0.7rem;">(Unit E)</span>` : `Unit ${unit}`;
     const eLine = eCheckin ? `<div style="font-size:0.7rem;color:#7a5700;margin-top:0.15rem;">🛏 ${unitEHeadline(upSlot)}: ${t('unitESetup')}</div>` : '';
     row.innerHTML = `<span>${dateLabel} — ${unitLabel}${nightLabel}${eLine}</span>
       <button disabled title="Only available on the day of the clean"
@@ -4897,14 +4922,16 @@ function loadSavedClState() {
 // Completed cleans available for payment requests (populated by loadMyHistory)
 let _completedCleans = [];
 
-window.openChecklist = function(unit, date, nights, guests, checklistUnit) {
+window.openChecklist = function(unit, date, nights, guests, checklistUnit, covers) {
   if (!_checklistsLoaded) {
     // Checklists still loading (admin can reach this from Preview): open once they're in
-    ensureChecklists().then(() => window.openChecklist(unit, date, nights, guests, checklistUnit)).catch(() => {});
+    ensureChecklists().then(() => window.openChecklist(unit, date, nights, guests, checklistUnit, covers)).catch(() => {});
     return;
   }
   const clUnit = checklistUnit || unit; // use E checklist when it's a combined booking
   clState = { unit, date, nights: parseInt(nights)||0, guests: parseInt(guests)||0, roomIndex: 0, checked: {}, guestRating: 0, startedAt: new Date().toISOString(), checklistUnit: clUnit };
+  // One Unit E cleaning covering the A and B cleanings (logged once as date_E)
+  if (covers) clState.coveredUnits = String(covers).split('');
   saveClState();
   document.getElementById('cl-title').textContent = clUnit !== unit ? `Unit ${unit} · E checklist` : `Unit ${unit}`;
   document.getElementById('cl-date').textContent = date + (clState.nights ? ` · ${clState.nights} night${clState.nights===1?'':'s'}` : '');
@@ -5274,7 +5301,8 @@ window.notifyOwner = async function() {
       nights: clState.nights || 0,
       guestRating: stars || null,
       startedAt: clState.startedAt || null,
-      completedAt: new Date().toISOString()
+      completedAt: new Date().toISOString(),
+      ...(Array.isArray(clState.coveredUnits) ? { coveredUnits: clState.coveredUnits } : {})
     });
   } catch(e) { console.error('History write failed:', e); }
 
