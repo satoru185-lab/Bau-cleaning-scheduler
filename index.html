@@ -3173,6 +3173,10 @@ window.markStaged = async function(histKey, date, unit) {
     logActivity('staged', `Unit ${unit} staged for check-in · ${dateLabel}${currentUser && currentUser.role === 'cleaner' ? ` — ${by}` : ''}`, { unit, date });
     if (currentUser && currentUser.role === 'cleaner') {
       notifySatoru(`🏠 Unit ${unit} staged`, `${by} staged Unit ${unit} for the check-in on ${dateLabel}.`, 'house');
+      // Text Satoru that it's staged, like the "done and ready" text after a cleaning (Satoru, Dec 26)
+      const label = unit === 'E' ? 'Unit E (A+B)' : `Unit ${unit}`;
+      const msg = encodeURIComponent(`✅ ${label} is staged — heat up, lights on, ready for check-in!`);
+      setTimeout(() => { window.location.href = `sms:${OWNER_PHONE}&body=${msg}`; }, 300);
     }
     await saved;
   } finally {
