@@ -50,10 +50,19 @@ async function run(name, user, time) {
   await page.waitForTimeout(1500);
   const sub = await page.textContent('#complete-sub').catch(()=> '');
   results.push('complete-sub: ' + sub);
+  await page.evaluate(() => {
+    window._rec = [];
+    const fb = window._fb;
+    for (const fn of ['setDoc','updateDoc','addDoc','deleteDoc']) {
+      if (!fb[fn]) continue;
+      fb[fn] = (ref, data) => { window._rec.push(fn + ' ' + (ref && ref.path) + ' ' + JSON.stringify(data || {})); return Promise.resolve(); };
+    }
+  });
   const before = writes.length;
   await page.click('#notify-btn').catch(e => results.push('notify click err ' + e.message));
   await page.waitForTimeout(5000);
-  const w = writes.slice(before).join('\n');
+  const w = (await page.evaluate(() => (window._rec || []).join('\n')).catch(()=>'')) + writes.slice(before).join('\n');
+  results.push('recorded: ' + w.slice(0, 1500));
   ok('history write is 2026-12-27_E', w.includes('history/2026-12-27_E'), '');
   ok('history write has coveredUnits', w.includes('coveredUnits'));
   ok('no history write for _A or _B', !w.includes('history/2026-12-27_A') && !w.includes('history/2026-12-27_B'));
