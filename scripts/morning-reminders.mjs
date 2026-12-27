@@ -123,10 +123,27 @@ function cleaningPhrase(units, doneByOf) {
 // Unit E is A and B booked as one. On a day E checks in, whoever cleans A, B or E sets it up
 // for E (Unit B living room as 2 single beds). Same sentence as functions/index.js and the app.
 const UNIT_E_NOTE = 'Unit E (A and B together) checks in today, so please set up the Unit B living room as 2 single beds.';
-export function reminderText(name, units, doneByOf, eCheckinToday = false) {
+// "Checkout is at 11 AM." or, with a late checkout Satoru set on the admin Schedule,
+// "Checkout is at 12:00 PM (late checkout)." / "Unit A checks out at 12:00 PM (late checkout), and Unit B at 11 AM."
+function minOf(t) {
+  const m = String(t || '').trim().match(/^(\d{1,2})(?::(\d{2}))?\s*([AP])\.?M\.?$/i);
+  if (!m) return null;
+  return (+m[1] % 12 + (/p/i.test(m[3]) ? 12 : 0)) * 60 + (+m[2] || 0);
+}
+function checkoutSentence(units, checkoutOf) {
+  const u = [...units].sort();
+  const late = t => (minOf(t) ?? 0) > 11 * 60 ? ' (late checkout)' : '';
+  const odd = u.map(x => ({ x, t: checkoutOf(x) })).filter(o => o.t && minOf(o.t) !== 11 * 60);
+  if (!odd.length) return `Checkout is at ${CHECKOUT_TIME}.`;
+  if (odd.length === u.length && odd.every(o => o.t === odd[0].t)) return `Checkout is at ${odd[0].t}${late(odd[0].t)}.`;
+  const rest = u.filter(x => !odd.some(o => o.x === x));
+  const first = odd.map(o => `Unit ${o.x} checks out at ${o.t}${late(o.t)}`).join(', ');
+  return rest.length ? `${first}, and ${unitList(rest)} at ${CHECKOUT_TIME}.` : `${first}.`;
+}
+export function reminderText(name, units, doneByOf, eCheckinToday = false, checkoutOf = () => null) {
   const eNote = eCheckinToday && [...units].some(u => u === 'A' || u === 'B' || u === 'E') ? ` ${UNIT_E_NOTE}` : '';
   return `Good morning ${name}! You're cleaning ${cleaningPhrase(units, doneByOf)}. ` +
-         `Checkout is at ${CHECKOUT_TIME}.${eNote} What time are you planning to arrive?`;
+         `${checkoutSentence(units, checkoutOf)}${eNote} What time are you planning to arrive?`;
 }
 
 // Airbnb confirmation code of the stay that starts on this day (YYYY-MM-DD), or null.
@@ -207,7 +224,7 @@ function stagingNoteText(item) {
   const n = String(item.note || '').trim().replace(/[.!]+$/, '');
   return n ? ` Also for ${item.forE ? 'Unit E' : `Unit ${item.unit}`}: ${n.charAt(0).toLowerCase()}${n.slice(1)}.` : '';
 }
-export function morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging, linensOf = () => null) {
+export function morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging, linensOf = () => null, checkoutOf = () => null) {
   const ciOf = it => doneByOf(it.unit) || DEFAULT_DONE_BY;
   // Extra linens for the units this cleaner cleans or stages today (3+ guests, or switched on by Satoru)
   const linenUnits = [...new Set([...units, ...stageItems.filter(it => !it.forE).map(it => it.unit)])].sort();
@@ -217,7 +234,7 @@ export function morningText(name, units, doneByOf, eCheckinToday, stageItems, eB
            `What time are you planning to stop by?`;
   }
   const stage = stageItems.length ? ` ${stageItems.map(it => stagingSentence(it, ciOf(it), true) + stagingNoteText(it)).join(' ')}` : '';
-  return reminderText(name, units, doneByOf, eCheckinToday && !eBedsByStaging).replace(' What time are you planning to arrive?', `${stage}${linens} What time are you planning to arrive?`);
+  return reminderText(name, units, doneByOf, eCheckinToday && !eBedsByStaging, checkoutOf).replace(' What time are you planning to arrive?', `${stage}${linens} What time are you planning to arrive?`);
 }
 // Same wording as the app: A and F leave the air mattress and linens out (no setup), C linens for the sofa bed.
 // info = { guests, on } for the guests checking in today; null = nothing to add.
@@ -265,12 +282,14 @@ async function main() {
   const checkinTime = {};
   const resTime = {}; // Airbnb code -> check-in time read from Airbnb's emails (Gmail sync script)
   const resGuests = {}, ciGuests = {}, ciLinens = {};
+  const coTimes = {}; // checkout times set on the admin Schedule
   for (const c of checkins) {
     if (c.id.startsWith('res_')) {
       if (timeToMin(c.checkinTime) != null) resTime[c.id.slice(4)] = c.checkinTime;
       if (c.guests) resGuests[c.id.slice(4)] = parseInt(c.guests, 10);
       continue;
     }
+    if (c.id.endsWith('_co')) { if (c.time) coTimes[c.id] = c.time; continue; }
     if (c.time) checkinTime[c.id] = c.time;
     if (c.guests) ciGuests[c.id] = parseInt(c.guests, 10);
     if (c.extraLinens) ciLinens[c.id] = true;
@@ -314,7 +333,9 @@ async function main() {
   for (const name of names) {
     const units = byCleaner[name] || new Set();
     const stageItems = stageByCleaner[name] || [];
-    const text  = morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging, linensOf);
+    // Checkout time Satoru set on the admin Schedule (checkins/{date}_{unit}_co); A or B fall back to Unit E's
+    const checkoutOf = u => coTimes[`${date}_${u}_co`] || ((u === 'A' || u === 'B') ? coTimes[`${date}_E_co`] : null) || null;
+    const text  = morningText(name, units, doneByOf, eCheckinToday, stageItems, eBedsByStaging, linensOf, checkoutOf);
     const phone = phoneOf[name.toLowerCase()] || '';
     const stagePart = stageItems.map(stagingLabel).join(', ');
     const what = units.size ? `${unitList(units)}${stagePart ? ` + stage ${stagePart}` : ''}` : `Stage ${stagePart}`;

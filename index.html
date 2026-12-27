@@ -773,7 +773,7 @@ const TRANSLATIONS = {
     claimed: '✓ Claimed', assigned: '✓ Assigned', release: 'Release',
     taken: 'Taken', tbdTaken: 'TBD taken', unavailable: 'Unavailable',
     claim: 'Claim', checklist: 'Checklist', resume: 'Resume', inProgress: 'In progress',
-    openChecklist: 'Open cleaning checklist →', doneBy: 'Done by', earlyCheckin: 'early check-in',
+    openChecklist: 'Open cleaning checklist →', doneBy: 'Done by', earlyCheckin: 'early check-in', checkoutAt: 'Checkout', lateCheckout: 'late checkout',
     tbdTitle: 'TBD — Not booked yet', claimIfAvailable: 'Claim if Available',
     onWaitlist: '✓ On waitlist', cancel: 'Cancel',
     allDone: 'All done!', unitReady: (u) => `Unit ${u} is clean and ready for check-in.`,
@@ -833,7 +833,7 @@ const TRANSLATIONS = {
     claimed: '✓ Reclamado', assigned: '✓ Asignado', release: 'Liberar',
     taken: 'Ocupado', tbdTaken: 'TBD ocupado', unavailable: 'No disponible',
     claim: 'Reclamar', checklist: 'Lista', resume: 'Continuar', inProgress: 'En progreso',
-    openChecklist: 'Abrir lista de limpieza →', doneBy: 'Listo antes de', earlyCheckin: 'entrada temprana',
+    openChecklist: 'Abrir lista de limpieza →', doneBy: 'Listo antes de', earlyCheckin: 'entrada temprana', checkoutAt: 'Salida', lateCheckout: 'salida tardía',
     tbdTitle: 'Por definir — Sin reserva', claimIfAvailable: 'Reclamar si se confirma',
     onWaitlist: '✓ En lista de espera', cancel: 'Cancelar',
     allDone: '¡Todo listo!', unitReady: (u) => `La unidad ${u} está limpia y lista para el check-in.`,
@@ -2189,6 +2189,7 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
           <span style="flex-shrink:0;">${rightSide}</span>
         </div>
         ${guestCountLine}
+        ${checkoutLineHtml(dayKey(day), [unit], '0.68rem')}
         ${linenNote}`;
       slotsDiv.appendChild(slotEl);
     }
@@ -3041,6 +3042,23 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
         }
       }
 
+      // Checkout time menu (checkout and back-to-back tiles); late ones stand out
+      let checkoutHtml = '';
+      if (isCheckout) {
+        const coKey = `${dayKey(day)}_${unit}_co`;
+        const co = coTimeSource(dayKey(day), unit);
+        const late = isLateCheckout(co.time);
+        const coList = CHECKOUT_TIMES.includes(co.time) ? CHECKOUT_TIMES : [...CHECKOUT_TIMES, co.time].sort((a, b) => timeToMin(a) - timeToMin(b));
+        const coOpts = coList.map(x => `<option value="${x}" ${x === co.time ? 'selected' : ''}>${x}${isLateCheckout(x) ? ' ⏰' : ''}</option>`).join('');
+        checkoutHtml = `<div style="margin-top:0.3rem;">
+          <span style="font-size:0.65rem;color:${cfg.color};"><span style="opacity:0.8;">Checkout</span>${late ? ' <span style="color:#b35900;font-weight:700;">⏰ Late</span>' : ''}${co.src === 'manual' ? ' <span style="opacity:0.75;">(set by you)</span>' : ''}</span>
+          <select class="admin-checkout-select" onchange="setCheckoutTime('${coKey}','${dayKey(day)}','${unit}',this.value)"
+            style="display:block;width:100%;margin-top:0.15rem;font-family:'DM Mono',monospace;font-size:0.68rem;padding:0.15rem 0.25rem;border:${late ? '2px solid #d9822b' : `1px solid ${cfg.border}`};border-radius:3px;background:white;cursor:pointer;">
+            ${coOpts}
+          </select>
+        </div>`;
+      }
+
       let sofaBedWarning = '';
       if (isCheckout && row.eCheckin) {
         // Cleaning before a Unit E check-in: the cleaner sets up for E
@@ -3060,7 +3078,7 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
           <span style="font-size:0.65rem;opacity:0.7;">${nightLabel}</span>
         </div>
         <div style="color:${isDone ? '#1a4a30' : isStaged ? '#2a5040' : cfg.color};font-size:0.68rem;margin-top:0.1rem;">${cfg.label}</div>
-        ${checkinHtml}
+        ${checkoutHtml}${checkinHtml}
         ${sofaBedWarning}${assignHtml}${tbdHtml}${stagingHtml}`;
       grid.appendChild(cell);
     }
@@ -3152,7 +3170,7 @@ async function sameDayTextPrompt(date, unit, cleanerName) {
     if (e.eToday) eNote = ` Unit E (A and B together) checks in today, so please set up the Unit B living room as 2 single beds.`;
   } catch (e) { /* calendar unreadable: plain text */ }
   const text = `Hi ${cleanerName}! You're now cleaning Unit ${unit} today, done by ${doneBy}${isEarlyCheckin(doneBy) ? ' (early check-in)' : ''}. ` +
-               `Checkout is at 11 AM.${eNote} What time are you planning to arrive?`;
+               `Checkout is at ${coTime(date, unit)}${isLateCheckout(coTime(date, unit)) ? ' (late checkout)' : ''}.${eNote} What time are you planning to arrive?`;
   return { phone, text };
 }
 
@@ -3340,6 +3358,76 @@ function ciTimeSource(key) {
 }
 function ciTime(key) { return ciTimeSource(key).time; }
 
+// ── Checkout times (Satoru, Dec 27): late checkouts he gives on Airbnb, set on the admin Schedule ──
+// Saved as checkins/{date}_{unit}_co { time }. Default 11:00 AM. A or B fall back to Unit E's.
+const CHECKOUT_TIMES = ['9:00 AM','9:30 AM','10:00 AM','10:30 AM','11:00 AM','11:30 AM','12:00 PM','12:30 PM','1:00 PM','1:30 PM','2:00 PM'];
+const DEFAULT_CHECKOUT = '11:00 AM';
+let checkoutTimes = {};
+function coTimeSource(date, unit) {
+  const own = checkoutTimes[`${date}_${unit}_co`];
+  if (own) return { time: own, src: 'manual' };
+  if ((unit === 'A' || unit === 'B') && checkoutTimes[`${date}_E_co`]) return { time: checkoutTimes[`${date}_E_co`], src: 'manual' };
+  return { time: DEFAULT_CHECKOUT, src: 'default' };
+}
+function coTime(date, unit) { return coTimeSource(date, unit).time; }
+function isLateCheckout(time) {
+  const a = timeToMin(time), b = timeToMin(DEFAULT_CHECKOUT);
+  return a != null && b != null && a > b;
+}
+// Cleaner line when a checkout isn't the usual 11:00 AM ('' otherwise). units: the units this card covers.
+function checkoutLineHtml(date, units, size = '0.72rem') {
+  const odd = units.map(u => ({ u, t: coTime(date, u) })).filter(x => x.t !== DEFAULT_CHECKOUT);
+  if (!odd.length) return '';
+  const one = units.length === 1;
+  const parts = odd.map(x => `${one ? '' : `Unit ${x.u} `}${t('checkoutAt').toLowerCase()} <strong>${x.t}</strong>${isLateCheckout(x.t) ? ` · ${t('lateCheckout')}` : ''}`);
+  const text = parts.join(' · ');
+  return `<div style="font-size:${size};color:#8a3a00;margin-top:0.2rem;">🕐 ${text.charAt(0).toUpperCase() + text.slice(1)}</div>`;
+}
+// The morning alert goes out at 8 AM ET while Satoru is in Japan (Dec 30 to Jan 19), 9 AM otherwise
+function alertHourFor(date) { return date >= '2026-12-30' && date <= '2027-01-19' ? 8 : 9; }
+
+window.setCheckoutTime = async function(key, date, unit, time) {
+  const { doc, setDoc } = window._fb;
+  const before = coTime(date, unit);
+  checkoutTimes[key] = time;
+  await setDoc(doc(db, 'checkins', key), { date, unit, time, kind: 'checkout' }, { merge: true });
+  if (before !== time) {
+    const dateLabel = new Date(date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    logActivity('admin_checkout_time', `Checkout time Unit ${unit} · ${dateLabel} — ${before} → ${time}`, { unit, date, before, time });
+    try { await checkoutChangeTextPrompt(date, unit, time); } catch (e) { console.warn('Checkout change prompt failed:', e.message); }
+  }
+  _redrawAdmin();
+};
+
+// Checkout time changed for today after the morning alert: offer a one-tap text to that unit's cleaner
+async function checkoutChangeTextPrompt(date, unit, time) {
+  if (date !== nyDateKey()) return;
+  const nyHour = Number(new Date().toLocaleString('en-US', { timeZone: 'America/New_York', hour: 'numeric', hour12: false }));
+  if (nyHour < alertHourFor(date)) return; // the morning alert will carry the new time
+  const { doc, getDoc } = window._fb;
+  const units = unit === 'E' ? ['E', 'A', 'B'] : [unit];
+  const who = new Set();
+  for (const u of units) {
+    const snap = await getDoc(doc(db, 'claims', `${date}_${u}`));
+    if (snap.exists() && snap.data().cleaner) who.add(snap.data().cleaner);
+  }
+  const unitLabel = unit === 'E' ? 'Unit E (A and B together)' : `Unit ${unit}`;
+  let first = true;
+  for (const name of who) {
+    let phone = '';
+    try {
+      const snap = await getDoc(doc(db, 'cleaners', name.toLowerCase()));
+      phone = snap.exists() ? String(snap.data().phone || '').replace(/\D/g, '') : '';
+    } catch (e) { /* no phone */ }
+    const late = isLateCheckout(time) ? 'has a late checkout and ' : '';
+    const text = `Hi ${name}! Update for today: the guest in ${unitLabel} ${late}is now checking out at ${time}, so please don't start there before then. Thank you!`;
+    const textButton = phone ? { Actions: `view, Text ${name}, sms:${phone}&body=${encodeURIComponent(text)}, clear=true` } : {};
+    notifySatoru(`Unit ${unit} checkout now ${time}`, `${name} has the old checkout time from this morning's text. Tap to text the new time.`, 'clock', textButton);
+    if (first) showSmsPrompt(name, phone, unit, 'today', text, `🕐 <strong>${name}</strong> has the old checkout time for ${unitLabel}`);
+    first = false;
+  }
+}
+
 // checkinTimes cache: key → time (loaded from Firestore checkins collection)
 let checkinTimes = {};
 // checkinGuests cache: key → guest count entered manually (Airbnb iCal has no guest count)
@@ -3363,6 +3451,7 @@ async function loadCheckinTimes() {
       if (data.checkinTime && timeToMin(data.checkinTime) != null) reservationTimes[d.id.slice(4)] = data.checkinTime;
       return;
     }
+    if (d.id.endsWith('_co')) { if (data.time) checkoutTimes[d.id] = data.time; return; }
     if (data.time) checkinTimes[d.id] = data.time;
     if (data.guests) checkinGuests[d.id] = data.guests;
     if (data.extraLinens) checkinLinens[d.id] = true;
@@ -3422,7 +3511,7 @@ window.setCheckinTime = async function(key, date, unit, time) {
 async function checkinChangeTextPrompt(date, unit, time) {
   if (date !== nyDateKey()) return;
   const nyHour = Number(new Date().toLocaleString('en-US', { timeZone: 'America/New_York', hour: 'numeric', hour12: false }));
-  if (nyHour < 9) return; // the 9 AM reminder will carry the new time
+  if (nyHour < alertHourFor(date)) return; // the morning alert will carry the new time
   const { doc, getDoc, collection, getDocs } = window._fb;
   const units = unit === 'E' ? ['E', 'A', 'B'] : [unit];
   const who = {}; // cleaner -> 'clean' | 'stage'
@@ -4523,6 +4612,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
             <div class="next-clean-date">${t('today')}</div>
             <div class="next-clean-unit">${unitDisplay}${nightLabel}${guests ? '' : ' · ' + t('doneBy') + ' ' + doneBy + earlyMark(doneBy)}</div>
             ${guestLine}
+            ${checkoutLineHtml(dayKey(day), slot.coveredUnits || [unit], '0.82rem')}
           </div>
           ${coverHtml}
         </div>
@@ -4567,6 +4657,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
             <div class="next-clean-date">${dateLabel}</div>
             <div class="next-clean-unit">${unitDisplay}${nightLabel}${guests ? '' : ' · ' + t('doneBy') + ' ' + doneBy + earlyMark(doneBy)}</div>
             ${guestLine}
+            ${checkoutLineHtml(dayKey(day), slot.coveredUnits || [unit], '0.82rem')}
           </div>
           ${coverHtml}
         </div>
@@ -4609,7 +4700,8 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
     const nightLabel = (nights && _acc === 'full') ? `<span style="color:var(--muted);font-size:0.72rem;"> · ${nights}n</span>` : '';
     const unitLabel = upSlot.eMerged ? `Unit E <span style="color:var(--muted);font-size:0.7rem;">(A + B)</span>`
       : eToday && unit !== 'E' ? `Unit ${unit} <span style="color:var(--muted);font-size:0.7rem;">(Unit E)</span>` : `Unit ${unit}`;
-    const eLine = eCheckin ? `<div style="font-size:0.7rem;color:#7a5700;margin-top:0.15rem;">🛏 ${unitEHeadline(upSlot)}: ${t('unitESetup')}</div>` : '';
+    const eLine = (eCheckin ? `<div style="font-size:0.7rem;color:#7a5700;margin-top:0.15rem;">🛏 ${unitEHeadline(upSlot)}: ${t('unitESetup')}</div>` : '')
+      + checkoutLineHtml(dayKey(day), upSlot.coveredUnits || [unit], '0.7rem');
     row.innerHTML = `<span>${dateLabel} — ${unitLabel}${nightLabel}${eLine}</span>
       <button disabled title="Only available on the day of the clean"
         style="font-family:'DM Mono',monospace;font-size:0.68rem;padding:0.25rem 0.6rem;border:1px solid var(--border);border-radius:3px;background:var(--paper);cursor:not-allowed;opacity:0.4;touch-action:manipulation;">${t('checklist')}</button>`;
@@ -5019,6 +5111,7 @@ async function showClStagingHint(unit, date) {
     // Look up check-in time from cache (Unit E's own time when E checks in today)
     const ciKey = `${date}_${eSlot.eToday ? 'E' : unit}_ci`;
     const checkinTime = ciTime(ciKey);
+    const coLine = checkoutLineHtml(date, clState.coveredUnits || [unit], '0.9rem');
 
     if (hasCheckin) {
       // Big headline: unit + guest count + time
@@ -5052,6 +5145,7 @@ async function showClStagingHint(unit, date) {
       el.style.background = '#eef4ee';
       el.style.borderColor = '#5a8a6a';
       el.innerHTML = `${headline}
+        ${coLine}
         ${linenReminder}
         <div style="margin-top:0.5rem;font-size:0.8rem;color:#3a5a4a;border-top:1px solid #c0d8c0;padding-top:0.4rem;">
           💡 Turn on bedside lamps &amp; a few accent lights<br>
@@ -5060,7 +5154,7 @@ async function showClStagingHint(unit, date) {
     } else {
       el.style.background = '#f5f5f5';
       el.style.borderColor = '#ccc';
-      el.innerHTML = `<strong>No check-in today — close up when done</strong><br>
+      el.innerHTML = `${coLine ? coLine + '<div style="height:0.35rem"></div>' : ''}<strong>No check-in today — close up when done</strong><br>
         💡 Turn off all lights<br>
         🌡️ Turn the thermostat <strong>down</strong>${unitENoteHtml(eSlot, '0.85rem', true)}`;
     }
@@ -5667,7 +5761,7 @@ function loadAdminActivity() {
       content.innerHTML = '<div style="color:var(--muted);font-size:0.8rem;padding:1rem 0;">No activity yet.</div>';
       return;
     }
-    const ICONS = { claim:'📋', unclaim:'↩️', complete:'✅', payment_request:'💵', paid:'💚', tbd_claim:'⏳', tbd_cancel:'❌', admin_assign:'🔧', admin_reassign:'🔄', admin_remove:'🗑️', admin_checkin_time:'🕐', auto_assign:'🤖', new_booking:'🏡', start:'🧹', rating:'⭐', staged:'🏠', default:'🔔' };
+    const ICONS = { claim:'📋', unclaim:'↩️', complete:'✅', payment_request:'💵', paid:'💚', tbd_claim:'⏳', tbd_cancel:'❌', admin_assign:'🔧', admin_reassign:'🔄', admin_remove:'🗑️', admin_checkin_time:'🕐', admin_checkout_time:'🕐', auto_assign:'🤖', new_booking:'🏡', start:'🧹', rating:'⭐', staged:'🏠', default:'🔔' };
     snap.forEach(d => {
       const r = d.data();
       const icon = ICONS[r.type] || ICONS.default;
