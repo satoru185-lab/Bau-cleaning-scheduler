@@ -42,7 +42,7 @@ const tile = (page, label, unit) => page.evaluate(([label, unit]) => {
 
 // ── Admin Schedule (clock: Sun Dec 27, 1 AM) ──
 {
-  const s = await open({ name: 'Satoru', role: 'admin' }, { width: 1100, at: '2026-12-27T06:00:00Z', seedCO: { '2026-12-27_A_co': '12:00 PM' } });
+  const s = await open({ name: 'Satoru', role: 'admin' }, { width: 1100, at: '2026-12-27T06:00:00Z', seedCO: {} });
   await s.page.waitForFunction(() => /checkouts assigned/.test((document.getElementById('admin-schedule') || {}).innerText || ''), null, { timeout: 90000 });
   await s.page.waitForTimeout(5000);
   ok(s.hooked(), 'test hook injected');
@@ -61,7 +61,7 @@ const tile = (page, label, unit) => page.evaluate(([label, unit]) => {
 
 // ── Karl on Dec 27 at 10 AM: merged Unit E card, checklist, change prompt ──
 {
-  const s = await open({ name: 'Karl', role: 'cleaner', accessLevel: 'standard', scheduleDays: 14 }, { at: '2026-12-27T15:00:00Z', seedCO: { '2026-12-27_A_co': '12:00 PM' } });
+  const s = await open({ name: 'Karl', role: 'cleaner', accessLevel: 'standard', scheduleDays: 14 }, { at: '2026-12-27T15:00:00Z', seedCO: {} });
   await s.page.waitForFunction(() => document.querySelectorAll('.next-clean-card').length > 0, null, { timeout: 90000 });
   await s.page.waitForTimeout(4000);
   const home = await s.page.evaluate(() => [...document.querySelectorAll('.next-clean-card')].map(c => c.innerText.replace(/\s+/g, ' ')).join(' || '));
@@ -86,7 +86,7 @@ const tile = (page, label, unit) => page.evaluate(([label, unit]) => {
 }
 // ── Spanish ──
 {
-  const s = await open({ name: 'Karl', role: 'cleaner', accessLevel: 'standard', scheduleDays: 7 }, { at: '2026-12-27T15:00:00Z', seedCO: { '2026-12-27_A_co': '12:00 PM' } });
+  const s = await open({ name: 'Karl', role: 'cleaner', accessLevel: 'standard', scheduleDays: 7 }, { at: '2026-12-27T15:00:00Z', seedCO: {} });
   await s.page.evaluate(() => localStorage.setItem('appLang', 'es'));
   await s.page.reload();
   await s.page.waitForFunction(() => document.querySelectorAll('.next-clean-card').length > 0, null, { timeout: 90000 });
