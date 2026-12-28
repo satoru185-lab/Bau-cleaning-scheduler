@@ -3218,7 +3218,9 @@ window.markStaged = async function(histKey, date, unit) {
       notifySatoru(`🏠 Unit ${unit} staged`, `${by} staged Unit ${unit} for the check-in on ${dateLabel}.`, 'house');
       // Text Satoru that it's staged, like the "done and ready" text after a cleaning (Satoru, Dec 26)
       const label = unit === 'E' ? 'Unit E (A+B)' : `Unit ${unit}`;
-      const msg = encodeURIComponent(`✅ ${label} is staged — heat up, lights on, ready for check-in!`);
+      const stDay = new Date(date + 'T00:00:00');
+      const stGuests = guestsFor(stDay, unit, getGuests((_icalCache || {})[unit] || [], stDay)) || 0;
+      const msg = encodeURIComponent(`✅ ${label} is staged — heat up, lights on, ready for check-in!${linensDoneLine(unit, date, stGuests)}`);
       setTimeout(() => { window.location.href = `sms:${OWNER_PHONE}&body=${msg}`; }, 300);
     }
     await saved;
@@ -3456,6 +3458,12 @@ async function loadCheckinTimes() {
     if (data.guests) checkinGuests[d.id] = data.guests;
     if (data.extraLinens) checkinLinens[d.id] = true;
   });
+}
+
+// For the "done" text to Satoru: confirms the extra linens when that check-in needed them
+function linensDoneLine(unit, date, guests) {
+  if (!extraLinensFor(date, unit, guests)) return '';
+  return unit === 'C' ? ' Extra linens are left out for the sofa bed.' : ' Air mattress and extra linens are left out.';
 }
 
 // Extra linens (A and F: air mattress + linens left out; C: linens for the sofa bed): 3+ guests,
@@ -5440,8 +5448,11 @@ window.notifyOwner = async function() {
     const eStatus = classifyDay(icals['E'] || [], cleanDay);
     const hasCheckin = unitStatus === 'checkin' || unitStatus === 'both'
       || ((clState.unit === 'A' || clState.unit === 'B') && (eStatus === 'checkin' || eStatus === 'both'));
+    // When the check-in needed extra linens (3+ guests or the admin switch), say they were left out (Satoru, Dec 28)
+    const ciGuests = guestsFor(cleanDay, clState.unit, getGuests(icals[clState.unit] || [], cleanDay)) || clState.guests || 0;
+    const linensLine = hasCheckin && clState.checklistUnit !== 'E' ? linensDoneLine(clState.unit, clState.date, ciGuests) : '';
     smsBody = hasCheckin
-      ? `✅ Unit ${clState.unit} is staged — lights on, heat up, ready for check-in!`
+      ? `✅ Unit ${clState.unit} is staged — lights on, heat up, ready for check-in!${linensLine}`
       : `✅ Unit ${clState.unit} is done — lights off, heat down.`;
   } catch(e) {
     smsBody = `✅ Unit ${clState.unit} is clean and ready.`;
