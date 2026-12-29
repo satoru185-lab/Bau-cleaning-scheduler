@@ -9,8 +9,9 @@
  * A check-in time set by hand on the app's admin Schedule always wins.
  *
  * Dec 29 update: also reads a guest's change request ("Ying wants to change their
- * reservation"), which has no confirmation code, and matches it to the booking by first name
- * and unit. Paste over Code.gs and Save, as before.
+ * reservation"), which has no confirmation code, matches it to the booking by first name
+ * and unit, and uses the new count once Airbnb's "Reservation updated" email for that guest
+ * follows (a declined request changes nothing). Paste over Code.gs, Save, Run setup.
  *
  * Dec 26 update: also reads Airbnb's change (alteration) emails, so guests added after
  * booking update the app. Paste this whole file over Code.gs and Save; the 15-minute
@@ -64,21 +65,28 @@ function syncGuestCounts() {
 
   const latest = {}; // code → { guests, time, subject }; a later email's value wins
   const bookings = []; // confirmations seen so far: { code, name, unit, arrive, sentAt }, to match change requests
+  const pending = [];  // change requests waiting for Airbnb's "Reservation updated" (= Satoru accepted)
   msgs.forEach(m => {
     const subject = m.getSubject(), body = m.getPlainBody();
     // A guest's change request ("Ying wants to change their reservation") has no confirmation code:
-    // match it to that guest's booking by first name (and unit, when both emails name it).
+    // match it to that guest's booking by first name (and unit, when both emails name it), then
+    // wait for "Your reservation with Ying has been updated", which Airbnb sends once it's accepted.
     const change = parseChangeRequest(subject, body);
     if (change) {
       const b = matchBooking(bookings, change, m.getDate());
-      if (b && change.guests) {
-        const r = latest[b.code] || (latest[b.code] = { guests: null, time: null, subject: '' });
-        r.guests = change.guests;
-        r.subject = subject;
-      } else {
-        Logger.log('Change request not matched to a booking: %s', subject);
-      }
+      if (b && change.guests) pending.push({ code: b.code, change: change, at: m.getDate() });
+      else Logger.log('Change request not matched to a booking: %s', subject);
       return;
+    }
+    const upd = parseReservationUpdated(subject, body);
+    if (upd) {
+      const p = takePending(pending, upd, m.getDate());
+      if (p) {
+        const r = latest[p.code] || (latest[p.code] = { guests: null, time: null, subject: '' });
+        r.guests = p.change.guests;
+        r.subject = p.change.subject + ' (accepted)';
+      }
+      if (!/\b(HM[A-Z0-9]{8})\b/.test(body || '')) return; // nothing else to read without a code
     }
     const parsed = parseReservationEmail(subject, body);
     if (!parsed) return;
@@ -109,9 +117,8 @@ function syncGuestCounts() {
 /**
  * A guest's change request, e.g. subject "Ying wants to change their reservation", body with
  * "Unit F · Airy Modern ...", "Original Guests 1 guest", "Requested Guests 3 guests".
- * Returns { name, unit, guests } or null. The request is taken as the new count: Airbnb updates the
- * booking as soon as Satoru accepts, and he accepts these. If he declines one, the admin Schedule
- * guest menu sets the count back.
+ * Returns { name, unit, guests, listing, subject } or null. The new count is used only once Airbnb's
+ * "Reservation updated" email for that guest follows (Satoru accepted); a declined request changes nothing.
  */
 function parseChangeRequest(subject, body) {
   const subj = subject || '';
@@ -123,7 +130,35 @@ function parseChangeRequest(subject, body) {
   const unitM = text.match(/\bUnit ([A-F])\b/);
   const name = nameM ? nameM[1].trim() : ((text.match(/^\s*([A-Z][\w'-]+)\s*\n/m) || [])[1] || '');
   if (!name) return null;
-  return { name: name, unit: unitM ? unitM[1] : null, guests: guests && guests <= 16 ? guests : null };
+  const listingM = text.match(/\bUnit [A-F]\s*·\s*([^\n]+(?:\n[^\n]+)?)/);
+  return { name: name, unit: unitM ? unitM[1] : null, guests: guests && guests <= 16 ? guests : null,
+           listing: listingM ? normListing(listingM[1]) : '', subject: subj };
+}
+
+// "Your reservation with Ying has been updated" (subject "Reservation updated"): the change was accepted.
+// Returns { name, listing } or null.
+function parseReservationUpdated(subject, body) {
+  const text = String(body || '').replace(/\r/g, '').replace(/\u00a0/g, ' ');
+  const m = text.match(/reservation with\s+(.+?)\s+has been (?:updated|changed)/i)
+         || String(subject || '').match(/reservation with\s+(.+?)\s+has been (?:updated|changed)/i);
+  if (!m) return null;
+  return { name: m[1].trim(), text: normListing(text) };
+}
+function normListing(s) { return String(s || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
+
+// The waiting change request this "updated" email accepts: same first name, sent up to 14 days
+// before, and (when the request named the listing) the same listing title in the email.
+function takePending(pending, upd, at) {
+  const first = s => String(s || '').trim().split(/\s+/)[0].toLowerCase();
+  for (let i = pending.length - 1; i >= 0; i--) {
+    const p = pending[i];
+    if (first(p.change.name) !== first(upd.name)) continue;
+    if (at - p.at < 0 || at - p.at > 14 * 86400000) continue;
+    if (p.change.listing && upd.text.indexOf(p.change.listing.slice(0, 24)) < 0) continue;
+    pending.splice(i, 1);
+    return p;
+  }
+  return null;
 }
 
 /** From a confirmation ("Reservation confirmed - Ying Wu arrives Dec 26"): who, which unit, arrival day. */
