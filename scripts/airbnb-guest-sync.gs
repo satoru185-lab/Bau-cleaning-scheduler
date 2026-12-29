@@ -8,6 +8,10 @@
  * count and check-in time show up on the right unit and day automatically.
  * A check-in time set by hand on the app's admin Schedule always wins.
  *
+ * Dec 29 update: also reads a guest's change request ("Ying wants to change their
+ * reservation"), which has no confirmation code, and matches it to the booking by first name
+ * and unit. Paste over Code.gs and Save, as before.
+ *
  * Dec 26 update: also reads Airbnb's change (alteration) emails, so guests added after
  * booking update the app. Paste this whole file over Code.gs and Save; the 15-minute
  * timer keeps running, nothing else to do.
@@ -29,7 +33,7 @@
 const FIREBASE_PROJECT = 'bau-guesthaus-cleaning';
 const FIREBASE_API_KEY = 'AIzaSyDuX4TVEewvrrwJqttBESb0AOf6gbJYkKs';
 const COLLECTION = 'checkins';      // docs saved as res_<CODE>
-const LOOKBACK = '120d';            // how far back to read emails
+const LOOKBACK = '365d';            // how far back to read emails (a booking can be made months ahead)
 
 const SEARCH =
   'from:airbnb.com newer_than:' + LOOKBACK + ' (' +
@@ -39,6 +43,8 @@ const SEARCH =
   // Changes after booking (guests added, dates moved): Airbnb's alteration emails (Satoru, Dec 26)
   'subject:altered OR subject:alteration OR subject:"has been changed" OR subject:"has been updated" OR ' +
   'subject:"change accepted" OR subject:"trip has changed" OR subject:"reservation has changed" OR ' +
+  // "Ying wants to change their reservation" (Original Guests / Requested Guests), no code in it
+  'subject:"wants to change their reservation" OR "Requested Guests" OR ' +
   '"check-in time" OR "check in time")';
 
 function setup() {
@@ -50,16 +56,34 @@ function setup() {
 }
 
 function syncGuestCounts() {
-  const threads = GmailApp.search(SEARCH, 0, 300);
+  const threads = GmailApp.search(SEARCH, 0, 500);
   // Collect every message, oldest first, so a later alteration wins.
   const msgs = [];
   threads.forEach(th => th.getMessages().forEach(m => msgs.push(m)));
   msgs.sort((a, b) => a.getDate() - b.getDate());
 
   const latest = {}; // code → { guests, time, subject }; a later email's value wins
+  const bookings = []; // confirmations seen so far: { code, name, unit, arrive, sentAt }, to match change requests
   msgs.forEach(m => {
-    const parsed = parseReservationEmail(m.getSubject(), m.getPlainBody());
+    const subject = m.getSubject(), body = m.getPlainBody();
+    // A guest's change request ("Ying wants to change their reservation") has no confirmation code:
+    // match it to that guest's booking by first name (and unit, when both emails name it).
+    const change = parseChangeRequest(subject, body);
+    if (change) {
+      const b = matchBooking(bookings, change, m.getDate());
+      if (b && change.guests) {
+        const r = latest[b.code] || (latest[b.code] = { guests: null, time: null, subject: '' });
+        r.guests = change.guests;
+        r.subject = subject;
+      } else {
+        Logger.log('Change request not matched to a booking: %s', subject);
+      }
+      return;
+    }
+    const parsed = parseReservationEmail(subject, body);
     if (!parsed) return;
+    const conf = parseConfirmation(subject, body, m.getDate(), parsed.code);
+    if (conf) bookings.push(conf);
     const r = latest[parsed.code] || (latest[parsed.code] = { guests: null, time: null, subject: '' });
     if (parsed.guests) r.guests = parsed.guests;
     if (parsed.time) r.time = parsed.time;
@@ -80,6 +104,53 @@ function syncGuestCounts() {
   });
   Logger.log('Emails: %s · reservations parsed: %s · saved: %s · unchanged: %s',
     msgs.length, Object.keys(latest).length, written, skipped);
+}
+
+/**
+ * A guest's change request, e.g. subject "Ying wants to change their reservation", body with
+ * "Unit F · Airy Modern ...", "Original Guests 1 guest", "Requested Guests 3 guests".
+ * Returns { name, unit, guests } or null. The request is taken as the new count: Airbnb updates the
+ * booking as soon as Satoru accepts, and he accepts these. If he declines one, the admin Schedule
+ * guest menu sets the count back.
+ */
+function parseChangeRequest(subject, body) {
+  const subj = subject || '';
+  const text = String(body || '').replace(/\r/g, '').replace(/\u00a0/g, ' ');
+  const nameM = subj.match(/^(.+?)\s+wants to change (?:their|his|her) reservation/i);
+  if (!nameM && !/Requested Guests/i.test(text)) return null;
+  const req = text.match(/Requested Guests?\s*[:\n]?\s*([\s\S]{0,80})/i);
+  const guests = req ? guestCount(req[1]) : null;
+  const unitM = text.match(/\bUnit ([A-F])\b/);
+  const name = nameM ? nameM[1].trim() : ((text.match(/^\s*([A-Z][\w'-]+)\s*\n/m) || [])[1] || '');
+  if (!name) return null;
+  return { name: name, unit: unitM ? unitM[1] : null, guests: guests && guests <= 16 ? guests : null };
+}
+
+/** From a confirmation ("Reservation confirmed - Ying Wu arrives Dec 26"): who, which unit, arrival day. */
+function parseConfirmation(subject, body, sentAt, code) {
+  const m = String(subject || '').match(/Reservation confirmed\s*-\s*(.+?)\s+arrives\s+([A-Za-z]{3,9})\.?\s+(\d{1,2})/i);
+  if (!m) return null;
+  const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+  const mon = months[m[2].slice(0, 3).toLowerCase()];
+  if (mon === undefined) return null;
+  // Arrival is on or after the email: same year, or next year if that month already passed
+  let arrive = new Date(sentAt.getFullYear(), mon, parseInt(m[3], 10));
+  if (arrive < new Date(sentAt.getFullYear(), sentAt.getMonth(), sentAt.getDate() - 1)) arrive = new Date(sentAt.getFullYear() + 1, mon, parseInt(m[3], 10));
+  const unitM = String(body || '').match(/\bUnit ([A-F])\b/);
+  return { code: code, name: m[1].trim(), unit: unitM ? unitM[1] : null, arrive: arrive, sentAt: sentAt };
+}
+
+/** The booking a change request is about: same first name (and unit when both known), not over yet. */
+function matchBooking(bookings, change, sentAt) {
+  const first = s => String(s || '').trim().split(/\s+/)[0].toLowerCase();
+  const day = new Date(sentAt.getFullYear(), sentAt.getMonth(), sentAt.getDate());
+  const hits = bookings.filter(b => first(b.name) === first(change.name)
+    && (!change.unit || !b.unit || b.unit === change.unit)
+    && b.arrive >= new Date(day.getTime() - 30 * 86400000)); // a stay under way can still change
+  if (!hits.length) return null;
+  // Upcoming stays first, the soonest one; otherwise the latest that already started
+  const up = hits.filter(b => b.arrive >= day).sort((a, b) => a.arrive - b.arrive);
+  return up[0] || hits.sort((a, b) => b.arrive - a.arrive)[0];
 }
 
 /** Returns { code, guests, time } (guests or time may be null) or null. Exposed for testing with testParse(). */
