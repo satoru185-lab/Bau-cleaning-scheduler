@@ -1283,7 +1283,7 @@ function classifyDay(events, day) {
 
 function getDays(n=28, pastDays=0) {
   const days = [];
-  const start = new Date(); start.setHours(0,0,0,0);
+  const start = appNow(); start.setHours(0,0,0,0);
   for (let i = -pastDays; i < n; i++) {
     const d = new Date(start); d.setDate(start.getDate() + i);
     days.push(d);
@@ -1377,7 +1377,7 @@ function unitEDateLabel(d) {
 }
 // "Unit E checks in today" / "... on Sun, Dec 27" (same day as the cleaning) / "Next check-in is Unit E on ..."
 function unitEHeadline(slot) {
-  if (sameDay(slot.eCheckin, new Date())) return t('unitECheckinToday');
+  if (sameDay(slot.eCheckin, appNow())) return t('unitECheckinToday');
   return slot.eToday ? t('unitECheckinSameDay', unitEDateLabel(slot.eCheckin)) : t('unitECheckinOn', unitEDateLabel(slot.eCheckin));
 }
 // The setup note a cleaner sees on a cleaning before a Unit E check-in (empty when none)
@@ -1478,6 +1478,16 @@ function watchStaging(onChange) {
 // cleanup itself instead (cleanupStaleClaims), and only for days after today.
 function claimDateOf(c, id) {
   return (c && (c.day || c.date)) || (id && String(id).split('_')[0]) || null;
+}
+// The app runs on New York time on every device (Satoru, Dec 30): "now" as New York wall-clock
+// time in a local Date, so "today", past days and the 11 PM cutoff match Kingston even from Japan.
+// Saved timestamps still use the real clock (new Date().toISOString()).
+function appNow() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+  }).formatToParts(new Date()).map(x => [x.type, x.value]));
+  return new Date(+p.year, +p.month - 1, +p.day, (+p.hour) % 24, +p.minute, +p.second);
 }
 function nyDateKey(d = new Date()) {
   return d.toLocaleDateString('en-CA', { timeZone: 'America/New_York' }); // YYYY-MM-DD
@@ -2083,7 +2093,7 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
   const access = (currentUser && currentUser.accessLevel) || 'basic';
   // viewonly: assigned slots only, no claiming · basic: open+mine+TBD · standard: all+"Taken" · full: all+names
   const seeTbd = access !== 'viewonly';
-  const today = new Date(); today.setHours(0,0,0,0);
+  const today = appNow(); today.setHours(0,0,0,0);
   let todayAnchorSet = false;
 
   for (const { day, checkouts, tbd, staging } of slots) {
@@ -2110,7 +2120,7 @@ function renderCleanerSchedule(slots, claims, tbdClaims, container, completedKey
     const isPastTbdCutoff = isTodayDay || (() => {
       const tomorrow = new Date(today);
       tomorrow.setDate(tomorrow.getDate() + 1);
-      return sameDay(day, tomorrow) && new Date().getHours() >= 23;
+      return sameDay(day, tomorrow) && appNow().getHours() >= 23;
     })();
     const visibleTbd = (!isPastDay && !isPastTbdCutoff && seeTbd) ? (tbd || []) : [];
 
@@ -2746,7 +2756,7 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
   // Summary counts
   let totalCheckouts = 0, claimedCount = 0, doneCount = 0;
   let totalTbd = 0, tbdCovered = 0;
-  const today = new Date(); today.setHours(0,0,0,0);
+  const today = appNow(); today.setHours(0,0,0,0);
   const next30End   = new Date(today); next30End.setDate(today.getDate() + 30);
 
   // Occupancy = booked room-nights out of 4 units x 30 nights (Unit E counts as A + B).
@@ -2762,7 +2772,7 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
   let checkinOnlyTodayCount = 0;
   for (const { day, unitRows } of slots) {
     const isNext30 = day >= today && day < next30End;
-    const isDayToday = sameDay(day, new Date());
+    const isDayToday = sameDay(day, appNow());
     for (const { unit, status } of unitRows) {
       if (status === 'checkout' || status === 'both') {
         // Only count next-30-day checkouts for coverage stats
@@ -2810,7 +2820,7 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
     : '';
 
   // "ready" line: cleaned + staged units both count as ready for check-in
-  const todayStr = dayKey(new Date());
+  const todayStr = dayKey(appNow());
   const checkoutsTodayCount = slots
     .filter(s => dayKey(s.day) === todayStr)
     .reduce((n, s) => n + s.unitRows.filter(r => r.status==='checkout'||r.status==='both').length, 0);
@@ -2869,7 +2879,7 @@ function renderAdminSchedule(slots, checkoutSlots, claims, tbdClaims, container,
     block.style.marginBottom = '0.5rem';
     if (isPastDay) block.style.opacity = '0.6';
 
-    const isToday = sameDay(day, new Date());
+    const isToday = sameDay(day, appNow());
     const header = document.createElement('div');
     header.className = 'day-header';
     header.style.fontWeight = isToday ? '600' : '';
@@ -4509,7 +4519,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
   // Also include assigned cleans beyond the cleaner's schedule window
   // (e.g. admin assigned a date 3 weeks out but the cleaner only sees 2 weeks)
   // Only include if the iCal still confirms it as a checkout day — skip stale claims from cancelled bookings.
-  const today0 = new Date(); today0.setHours(0,0,0,0);
+  const today0 = appNow(); today0.setHours(0,0,0,0);
   const icals = _icalCache || {};
   for (const [key, c] of Object.entries(claims || {})) {
     if (!c || c.cleaner !== currentUser.name) continue;
@@ -4537,8 +4547,8 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
   mySlots.length = 0; mySlots.push(...merged);
 
   // Split into today's cleans vs upcoming
-  const todaySlots = mySlots.filter(s => sameDay(s.day, new Date()));
-  const upcomingSlots = mySlots.filter(s => !sameDay(s.day, new Date()));
+  const todaySlots = mySlots.filter(s => sameDay(s.day, appNow()));
+  const upcomingSlots = mySlots.filter(s => !sameDay(s.day, appNow()));
 
   // Staging tasks this cleaner has (check-in with no cleaning that day)
   const myStaging = [];
@@ -4549,8 +4559,8 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
       if (who && who.cleaner === currentUser.name) myStaging.push({ item, day });
     }
   }
-  const todayStaging = myStaging.filter(s => sameDay(s.day, new Date()));
-  const upcomingStaging = myStaging.filter(s => !sameDay(s.day, new Date()));
+  const todayStaging = myStaging.filter(s => sameDay(s.day, appNow()));
+  const upcomingStaging = myStaging.filter(s => !sameDay(s.day, appNow()));
 
   // Next clean banner area — show ALL of today's cleans, or the next upcoming one
   const area = document.getElementById('next-clean-area');
@@ -4560,7 +4570,7 @@ function renderHomeTab(slots, claims, completedKeys = new Set()) {
   // as a to-do that opens on the day (Satoru, Dec 25)
   const addStagingCards = (list = todayStaging) => {
     for (const { item, day } of list) {
-      const isToday = sameDay(day, new Date());
+      const isToday = sameDay(day, appNow());
       const done = !!stagedInfo[item.key];
       if (done && !isToday) continue; // already staged: nothing to do that day
       const guestLine = item.guests ? `👥 ${item.guests} guest${item.guests!==1?'s':''} · ` : '';
@@ -5825,7 +5835,7 @@ function loadMyHistory() {
         }
       });
 
-      const today = new Date(); today.setHours(0,0,0,0);
+      const today = appNow(); today.setHours(0,0,0,0);
       const rows = [];
 
       // Completed history entries
