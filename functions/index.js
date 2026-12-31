@@ -492,11 +492,12 @@ function isCleaningDay(icals, unit, day) {
   return (unit === 'A' || unit === 'B') && isOut('E');
 }
 
-// ── 8 AM alerts while Satoru is in Japan (his pick, Dec 24) ──
-// From Dec 30 to Jan 19 the alert goes out at 8:00 AM ET, which is 10 PM in Japan, so he
+// ── 7 AM alerts while Satoru is in Japan (his pick, Dec 31; was 8 AM from Dec 24) ──
+// From Dec 30 to Jan 19 the alert goes out at 7:00 AM ET, which is 9 PM in Japan, so he
 // can tap it that evening and the cleaners get their text the same morning.
 // The 9 AM run still checks those days and sends only for cleaners who weren't in the
-// 8 AM alert (a cleaning added in between). From Jan 20 it's back to 9 AM, with no change needed.
+// 7 AM alert (a cleaning added in between). Between 7 and 9 AM it checks every 10 minutes,
+// so a late deploy or a cleaning added after 7 still goes out before 9. From Jan 20 it's back to 9 AM, with no change needed.
 const EARLY_FIRST = '2026-12-30';
 const EARLY_LAST  = '2027-01-19';
 const isEarlyAlertDay = key => key >= EARLY_FIRST && key <= EARLY_LAST;
@@ -659,10 +660,10 @@ exports.autoAssign = onSchedule(
     const hourET = nowET.getHours();
     const minET  = nowET.getMinutes();
 
-    // 9 AM window: fire between 9:00 and 9:09 ET. While Satoru is in Japan, also 8:00 to
-    // 8:09 AM ET (10 PM there); the 9 AM run then only adds cleanings that came in since.
+    // 9 AM window: fire between 9:00 and 9:09 ET. While Satoru is in Japan, also every run from
+    // 7:00 to 8:59 AM ET (9 to 11 PM there), each sending only cleaners not yet alerted.
     const earlyDay = isEarlyAlertDay(etDateKey(new Date()));
-    if ((hourET === 9 && minET < 10) || (earlyDay && hourET === 8 && minET < 10)) {
+    if ((hourET === 9 && minET < 10) || (earlyDay && (hourET === 7 || hourET === 8))) {
       try { await runMorningReminder(icals); } catch (e) { console.warn('morning-reminder failed:', e.message); }
     }
 
